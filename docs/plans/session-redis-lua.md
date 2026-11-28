@@ -10,7 +10,7 @@ Two keys per session, `[prefix]session:<user>:<key_hash>:sentinel` and `:data` (
 
 - The sentinel is immutable (`created_at`, fingerprint, agent, geo) and owns the lifetime: created with `SET NX EX`, extended on every access. The data key (name, roles, flags) can be rewritten without extending the lifetime. A session is alive only if both keys exist.
 - Listing or deleting every session of a user is a keyspace `SCAN` with a pattern (`find_redis_keys`).
-- A check is 3 round trips (`GET` sentinel, `GET` data, `EXPIRE` both); the hub's `SessionChecker` does this once per connection per tick (R7 in [builder-hub-streams-audit.md](builder-hub-streams-audit.md)).
+- A check is 3 round trips (`GET` sentinel, `GET` data, `EXPIRE` both); the hub's `SessionChecker` does this once per connection per tick (H2 in [builder-security-audit.md](builder-security-audit.md)).
 - Multi-step flows are not atomic: `update_session_user_by_hash` checks `EXISTS` and then writes, so a concurrent logout can leave data behind; the sentinel only keeps that data from being extended.
 
 ## Proposal
@@ -39,9 +39,7 @@ Design points:
 
 ## Migration
 
-No compatibility layer for now: deploy all services that share the session store together (identity and builder) and purge the old session keys from Redis (`session:*:*:sentinel` and `:data`). Every user logs in again once. The old format is not read, and no fallback code is written.
-
-This holds while the services deploy together. Once they roll out separately (see L12/R18 in the audit), a new format needs a new key name and a read-both period; do that then, not now.
+No backward compatibility is required: deploy all services that share the session store together (identity and builder) and purge the old session keys from Redis (`session:*:*:sentinel` and `:data`). Every user logs in again once. The old format is not read, and no fallback code is written. Any deployment that changes this rollout assumption must coordinate service versions; no read-both period or compatibility layer is planned.
 
 ## Tests
 

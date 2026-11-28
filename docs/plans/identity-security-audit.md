@@ -18,6 +18,8 @@ Fresh audit of `services/identity`: HTTP routes, auth handlers, services, Postgr
 | I4 | Medium | resource use / persistence | Expired token rows accumulate without bound and an authenticated endpoint returns the full list |
 | I5 | Low | resource use / authentication | Supplying an Authorization header to role APIs triggers a costly bcrypt check before permissions are decided |
 
+**High-priority cross-cutting follow-up:** [Sessions in Redis as Lua scripts](session-redis-lua.md) should be prioritized because atomic session operations could reduce races and consistency failures that contribute to I1 and I2. This refactor is not a complete fix for either finding: session creation must still be prevented from accepting stale identity or role state, and authentication must fail closed when authorization state is stale.
+
 ---
 
 ## Authentication, authorization and session state
