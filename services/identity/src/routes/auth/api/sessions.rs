@@ -1,9 +1,10 @@
+use super::user_info::CurrentUserInfo;
 use crate::app_state::AppState;
 use axum::{extract::State, Extension, Json};
 use chrono::{DateTime, Utc};
 use serde::Serialize;
 use shine_infra::{
-    session::CheckedCurrentUser,
+    session::{CheckedCurrentUser, UserSessionError},
     web::responses::{IntoProblemResponse, ProblemConfig, ProblemResponse},
 };
 use utoipa::ToSchema;
@@ -61,4 +62,29 @@ pub async fn list_sessions(
         })
         .collect();
     Ok(Json(ActiveSessions { sessions }))
+}
+
+/// Keep the current session alive. The client calls it on a timer while the user is active: it is the only
+/// request that extends a session. The session cookie is not changed; the response is the current user info, with
+/// the user data taken from the database and the time left in the session.
+#[utoipa::path(
+    post,
+    path = "/api/auth/user/session/refresh",
+    tag = "auth",
+    responses(
+        (status = OK, body = CurrentUserInfo)
+    )
+)]
+pub async fn refresh_session(
+    State(state): State<AppState>,
+    Extension(problem_config): Extension<ProblemConfig>,
+    user: CheckedCurrentUser,
+) -> Result<Json<CurrentUserInfo>, ProblemResponse> {
+    let refreshed = state
+        .user_session_handler()
+        .refresh_session(user.user_id, &user.key)
+        .await
+        .map_err(|err| err.into_response(&problem_config))?
+        .ok_or_else(|| UserSessionError::SessionExpired.into_response(&problem_config))?;
+    Ok(Json(CurrentUserInfo::from_session(refreshed)))
 }

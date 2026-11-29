@@ -87,8 +87,9 @@ impl AppState {
         let captcha_validator = CaptchaValidator::new(&config.service().captcha_secret);
 
         let session_service = {
-            let ttl_session = Duration::seconds(i64::try_from(config.service().session_ttl)?);
-            let session_db = RedisSessionDb::new(redis_pool, "".to_string(), ttl_session).await?;
+            let ttl_session = std::time::Duration::from_secs(config.service().session_ttl);
+            let max_age_session = config_auth.auth_session.ttl_session_max;
+            let session_db = RedisSessionDb::new(redis_pool, "".to_string(), ttl_session, max_age_session).await?;
             SessionService::new(session_db)
         };
 

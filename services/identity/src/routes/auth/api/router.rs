@@ -16,4 +16,5 @@ pub fn api_routes() -> OpenApiRouter<AppState> {
         .routes(routes!(external_links::list_external_links))
         .routes(routes!(external_links::delete_external_link))
         .routes(routes!(sessions::list_sessions))
+        .routes(routes!(sessions::refresh_session))
 }

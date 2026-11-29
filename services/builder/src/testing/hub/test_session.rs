@@ -38,6 +38,7 @@ impl TestSession {
                     (format!("{key_hash}:info"), info.to_string()),
                     (format!("{key_hash}:user"), user.to_string()),
                     (format!("{key_hash}:expires_at"), expires_at.to_string()),
+                    (format!("{key_hash}:max_expires_at"), expires_at.to_string()),
                 ],
             )
             .expire(&hash_key, 120)

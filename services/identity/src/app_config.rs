@@ -1,7 +1,10 @@
 use crate::repositories::DBConfig;
 use serde::{Deserialize, Serialize};
-use shine_infra::web::FeatureConfig;
-use std::collections::{HashMap, HashSet};
+use shine_infra::{serde::duration, web::FeatureConfig};
+use std::{
+    collections::{HashMap, HashSet},
+    time::Duration,
+};
 use url::Url;
 use validator::Validate;
 
@@ -19,6 +22,9 @@ pub struct AuthSessionConfig {
     pub ttl_api_key: usize,
     /// The maximum time to live for an email login in seconds
     pub ttl_email_token: usize,
+    /// The maximum age of a session in seconds since its creation, however often it is refreshed
+    #[serde(default = "duration::seconds::<604800>", with = "duration::seconds")]
+    pub ttl_session_max: Duration,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Deserialize, Serialize)]

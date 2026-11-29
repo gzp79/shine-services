@@ -17,12 +17,21 @@ use shine_infra_testing::db::redis::{get_redis_cns, get_redis_cns_as, RedisUser}
 use shine_test::test;
 use uuid::Uuid;
 
-async fn create_db() -> impl SessionDb {
+async fn create_db_with(ttl_seconds: u64, max_age_seconds: u64) -> impl SessionDb {
     let cns = get_redis_cns_as(RedisUser::Identity);
     let redis = db::redis::create_redis_pool(TEST_STAGE, cns.as_str()).await.unwrap();
-    RedisSessionDb::new(&redis, String::new(), Duration::seconds(1000))
-        .await
-        .unwrap()
+    RedisSessionDb::new(
+        &redis,
+        String::new(),
+        std::time::Duration::from_secs(ttl_seconds),
+        std::time::Duration::from_secs(max_age_seconds),
+    )
+    .await
+    .unwrap()
+}
+
+async fn create_db() -> impl SessionDb {
+    create_db_with(1000, 100_000).await
 }
 
 #[test]
@@ -358,4 +367,262 @@ async fn the_shared_reader_sees_what_identity_writes() {
     session_manager.remove(identity.id, &session_key).await.unwrap();
     let gone = reader.get_current_user(identity.id, session_key).await;
     assert!(matches!(gone, Err(UserSessionError::SessionExpired)), "{gone:?}");
+}
+
+#[test]
+async fn updating_the_user_data_keeps_the_session_expiry() {
+    let session_manager = SessionService::new(create_db().await);
+    let identity = Identity {
+        id: Uuid::new_v4(),
+        kind: IdentityKind::User,
+        name: "user".into(),
+        email: None,
+        is_email_confirmed: false,
+        created: Utc::now(),
+    };
+    let fingerprint = ClientFingerprint::from_agent("test".into()).unwrap();
+    let site_info = SiteInfo {
+        agent: "test".into(),
+        country: None,
+        region: None,
+        city: None,
+    };
+    let (session, session_key) = session_manager
+        .create(&identity, vec![], false, &fingerprint, &site_info)
+        .await
+        .unwrap();
+
+    // the expiry has a millisecond resolution, a later update would move it
+    tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+    let updated = session_manager
+        .update_user_info(&session_key, &identity, &["R1".to_string()], true)
+        .await
+        .unwrap()
+        .expect("session should be open");
+    assert_eq!(updated.expire_at, session.expire_at);
+
+    let found = session_manager
+        .find(identity.id, &session_key)
+        .await
+        .unwrap()
+        .expect("session should be open");
+    assert_eq!(found.expire_at, session.expire_at);
+    assert_eq!(found.user.roles, vec!["R1".to_string()]);
+}
+
+#[test]
+async fn refreshing_extends_the_session_and_rewrites_the_user_data() {
+    let session_manager = SessionService::new(create_db().await);
+    let identity = Identity {
+        id: Uuid::new_v4(),
+        kind: IdentityKind::User,
+        name: "user".into(),
+        email: None,
+        is_email_confirmed: false,
+        created: Utc::now(),
+    };
+    let fingerprint = ClientFingerprint::from_agent("test".into()).unwrap();
+    let site_info = SiteInfo {
+        agent: "test".into(),
+        country: Some("US".into()),
+        region: None,
+        city: None,
+    };
+    let (session, session_key) = session_manager
+        .create(&identity, vec![], false, &fingerprint, &site_info)
+        .await
+        .unwrap();
+
+    tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+    let mut renamed = identity.clone();
+    renamed.name = "renamed".into();
+    let roles = vec!["R1".to_string()];
+    let refreshed = session_manager
+        .refresh(&session_key, &renamed, &roles, true)
+        .await
+        .unwrap()
+        .expect("session should be open");
+
+    assert!(refreshed.expire_at > session.expire_at);
+    assert_eq!(refreshed.user.name, "renamed");
+    assert_eq!(refreshed.user.roles, roles);
+    assert!(refreshed.user.is_linked);
+    // what describes the session itself stays
+    assert_eq!(refreshed.info.created_at, session.info.created_at);
+    assert_eq!(refreshed.info.fingerprint, session.info.fingerprint);
+    assert_eq!(refreshed.info.site_info, session.info.site_info);
+
+    let found = session_manager.find(identity.id, &session_key).await.unwrap().unwrap();
+    assert_eq!(found.expire_at, refreshed.expire_at);
+    assert_eq!(found.user.roles, roles);
+}
+
+#[test]
+async fn refreshing_does_not_resurrect_a_removed_session() {
+    let session_manager = SessionService::new(create_db().await);
+    let identity = Identity {
+        id: Uuid::new_v4(),
+        kind: IdentityKind::User,
+        name: "user".into(),
+        email: None,
+        is_email_confirmed: false,
+        created: Utc::now(),
+    };
+    let fingerprint = ClientFingerprint::from_agent("test".into()).unwrap();
+    let site_info = SiteInfo {
+        agent: "test".into(),
+        country: None,
+        region: None,
+        city: None,
+    };
+    let (_, session_key) = session_manager
+        .create(&identity, vec![], false, &fingerprint, &site_info)
+        .await
+        .unwrap();
+    session_manager.remove(identity.id, &session_key).await.unwrap();
+
+    let refreshed = session_manager
+        .refresh(&session_key, &identity, &[], false)
+        .await
+        .unwrap();
+    assert!(refreshed.is_none());
+    assert!(session_manager.find(identity.id, &session_key).await.unwrap().is_none());
+}
+
+fn test_identity() -> Identity {
+    Identity {
+        id: Uuid::new_v4(),
+        kind: IdentityKind::User,
+        name: "user".into(),
+        email: None,
+        is_email_confirmed: false,
+        created: Utc::now(),
+    }
+}
+
+async fn create_session_for(
+    session_manager: &SessionService<impl SessionDb>,
+    identity: &Identity,
+) -> (Session, SessionKey) {
+    let fingerprint = ClientFingerprint::from_agent("test".into()).unwrap();
+    let site_info = SiteInfo {
+        agent: "test".into(),
+        country: None,
+        region: None,
+        city: None,
+    };
+    session_manager
+        .create(identity, vec![], false, &fingerprint, &site_info)
+        .await
+        .unwrap()
+}
+
+#[test]
+async fn a_session_ends_at_the_max_age_even_with_a_longer_lifetime() {
+    let session_manager = SessionService::new(create_db_with(1000, 1).await);
+    let identity = test_identity();
+    let (session, session_key) = create_session_for(&session_manager, &identity).await;
+    assert!(
+        session.expire_at < Utc::now() + Duration::seconds(5),
+        "the cap, not the lifetime, is the end"
+    );
+
+    tokio::time::sleep(std::time::Duration::from_millis(1200)).await;
+    assert!(session_manager.find(identity.id, &session_key).await.unwrap().is_none());
+    assert!(session_manager
+        .refresh(&session_key, &identity, &[], false)
+        .await
+        .unwrap()
+        .is_none());
+}
+
+#[test]
+async fn refreshing_cannot_move_the_expiry_past_the_max_age() {
+    // the lifetime ends one second before the cap; a refresh after 1.5 s would reach 0.5 s past the cap
+    let session_manager = SessionService::new(create_db_with(2, 3).await);
+    let identity = test_identity();
+    let (session, session_key) = create_session_for(&session_manager, &identity).await;
+
+    tokio::time::sleep(std::time::Duration::from_millis(1500)).await;
+    let refreshed = session_manager
+        .refresh(&session_key, &identity, &[], false)
+        .await
+        .unwrap()
+        .expect("session should be open");
+    assert_eq!(refreshed.expire_at - session.expire_at, Duration::milliseconds(1000));
+
+    tokio::time::sleep(std::time::Duration::from_millis(1700)).await;
+    assert!(session_manager.find(identity.id, &session_key).await.unwrap().is_none());
+}
+
+#[test]
+async fn refreshing_a_session_without_a_max_age_is_refused() {
+    let session_manager = SessionService::new(create_db().await);
+    let identity = test_identity();
+    let (_, session_key) = create_session_for(&session_manager, &identity).await;
+
+    // a session without its cap must not become immortal through refreshes
+    let redis = db::redis::create_redis_pool(TEST_STAGE, &get_redis_cns())
+        .await
+        .unwrap();
+    let hash_key = format!(
+        "session:{{{:02x}}}:{}",
+        identity.id.as_bytes()[0] % 64,
+        identity.id.as_simple()
+    );
+    let removed: i64 = redis::cmd("HDEL")
+        .arg(&hash_key)
+        .arg(format!("{}:max_expires_at", session_key.key_hash()))
+        .query_async(&mut *redis.get().await.unwrap())
+        .await
+        .unwrap();
+    assert_eq!(removed, 1);
+
+    let refreshed = session_manager
+        .refresh(&session_key, &identity, &[], false)
+        .await
+        .unwrap();
+    assert!(refreshed.is_none());
+    assert!(session_manager.find(identity.id, &session_key).await.unwrap().is_none());
+}
+
+#[test]
+async fn storing_an_existing_key_is_a_conflict_even_when_the_session_expired() {
+    // an expired entry stays in the store until something prunes it; create never overwrites an entry
+    let db = create_db_with(1, 100).await;
+    let identity = test_identity();
+    let site_info = SiteInfo {
+        agent: "test".into(),
+        country: None,
+        region: None,
+        city: None,
+    };
+    let key_hash = "cd".repeat(32);
+
+    let mut ctx = db.create_context().await.unwrap();
+    ctx.store_session(
+        Utc::now(),
+        key_hash.clone(),
+        "fp".into(),
+        &site_info,
+        &identity,
+        vec![],
+        false,
+    )
+    .await
+    .unwrap();
+
+    tokio::time::sleep(std::time::Duration::from_millis(1200)).await;
+    let conflict = ctx
+        .store_session(
+            Utc::now(),
+            key_hash.clone(),
+            "fp".into(),
+            &site_info,
+            &identity,
+            vec![],
+            false,
+        )
+        .await;
+    assert!(matches!(conflict, Err(SessionError::KeyConflict)), "{conflict:?}");
 }

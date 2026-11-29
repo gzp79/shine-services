@@ -93,7 +93,8 @@ export class SessionMint {
             await redis.hSet(keys.userKey, {
                 [keys.infoField]: JSON.stringify(info),
                 [keys.userField]: JSON.stringify(userData),
-                [keys.expiresAtField]: String(Date.now() + this.sessionTtlSeconds * 1000)
+                [keys.expiresAtField]: String(Date.now() + this.sessionTtlSeconds * 1000),
+                [keys.maxExpiresAtField]: String(Date.now() + 24 * 3600 * 1000)
             });
             await redis.expire(keys.userKey, this.sessionTtlSeconds);
         });
@@ -169,7 +170,12 @@ export class SessionMint {
     public async deleteUser(session: MintedSession): Promise<void> {
         const keys = sessionRedisKeys(session.userId, session.sessionKeyHex);
         await this.withRedis(async (redis) => {
-            await redis.hDel(keys.userKey, [keys.infoField, keys.userField, keys.expiresAtField]);
+            await redis.hDel(keys.userKey, [
+                keys.infoField,
+                keys.userField,
+                keys.expiresAtField,
+                keys.maxExpiresAtField
+            ]);
         });
         this.createdSessions.delete(this.sessionIdentity(session.userId, session.sessionKeyHex));
     }
@@ -183,7 +189,12 @@ export class SessionMint {
             for (const session of sessions) {
                 const [userId, sessionKeyHex] = session.split(':');
                 const keys = sessionRedisKeys(userId, sessionKeyHex);
-                await redis.hDel(keys.userKey, [keys.infoField, keys.userField, keys.expiresAtField]);
+                await redis.hDel(keys.userKey, [
+                    keys.infoField,
+                    keys.userField,
+                    keys.expiresAtField,
+                    keys.maxExpiresAtField
+                ]);
             }
         });
         this.createdSessions.clear();
@@ -238,7 +249,7 @@ function fingerprintFromUserAgent(userAgent: string): string {
 function sessionRedisKeys(
     userId: string,
     sessionKeyHex: string
-): { userKey: string; infoField: string; userField: string; expiresAtField: string } {
+): { userKey: string; infoField: string; userField: string; expiresAtField: string; maxExpiresAtField: string } {
     const userIdNoDash = userId.replace(/-/g, '');
     const shard = (parseInt(userIdNoDash.slice(0, 2), 16) % 64).toString(16).padStart(2, '0');
     const keyHash = createHash('sha256').update(Buffer.from(sessionKeyHex, 'hex')).digest('hex');
@@ -246,6 +257,7 @@ function sessionRedisKeys(
         userKey: `session:{${shard}}:${userIdNoDash}`,
         infoField: `${keyHash}:info`,
         userField: `${keyHash}:user`,
-        expiresAtField: `${keyHash}:expires_at`
+        expiresAtField: `${keyHash}:expires_at`,
+        maxExpiresAtField: `${keyHash}:max_expires_at`
     };
 }

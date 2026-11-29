@@ -42,6 +42,7 @@
       "ttlSingleAccess": 600,
       "ttlApiKey": 31536000,
       "ttlEmailToken": 3600,
+      "ttlSessionMax": 604800,
       "openidStartupDiscovery": false,
       "oauth2": {
         "oauth2_flow": {

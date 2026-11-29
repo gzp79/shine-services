@@ -1,6 +1,6 @@
 use crate::{
     app_state::AppState,
-    models::Identity,
+    models::{Identity, Session},
     repositories::{
         identity::{pg::PgIdentityDb, IdentityDb},
         session::{redis::RedisSessionDb, SessionDb},
@@ -8,7 +8,7 @@ use crate::{
     services::{LinkService, RoleService, SessionService, UserService},
 };
 use shine_infra::{
-    session::CurrentUser,
+    session::{CurrentUser, SessionKey},
     web::{
         extracts::{ClientFingerprint, SiteInfo},
         responses::Problem,
@@ -20,6 +20,20 @@ pub struct UserInfo {
     pub identity: Identity,
     pub roles: Vec<String>,
     pub is_linked: bool,
+}
+
+fn current_user(session: Session, key: SessionKey) -> CurrentUser {
+    CurrentUser {
+        user_id: session.info.user_id,
+        key,
+        session_start: session.info.created_at,
+        session_end: session.expire_at,
+        name: session.user.name,
+        roles: session.user.roles,
+        is_email_confirmed: session.user.is_email_confirmed,
+        is_linked: session.user.is_linked,
+        fingerprint: session.info.fingerprint,
+    }
 }
 
 pub struct UserSessionHandler<'a, IDB, SDB>
@@ -92,17 +106,29 @@ where
             .create(identity, roles, is_linked, fingerprint, site_info)
             .await?;
 
-        Ok(Some(CurrentUser {
-            user_id: user_session.info.user_id,
-            key: user_session_key,
-            session_start: user_session.info.created_at,
-            session_end: user_session.expire_at,
-            name: user_session.user.name,
-            roles: user_session.user.roles,
-            is_email_confirmed: user_session.user.is_email_confirmed,
-            is_linked: user_session.user.is_linked,
-            fingerprint: user_session.info.fingerprint,
-        }))
+        Ok(Some(current_user(user_session, user_session_key)))
+    }
+
+    /// Keep an open session alive: bring its user data in line with Postgres and start its lifetime again.
+    /// Returns `None` when there is nothing to keep alive: the session is gone, or the identity was deleted, in
+    /// which case all the sessions of the user are removed.
+    #[tracing::instrument(level = "debug", skip_all)]
+    pub async fn refresh_session(
+        &self,
+        user_id: Uuid,
+        session_key: &SessionKey,
+    ) -> Result<Option<CurrentUser>, Problem> {
+        let Some(user_info) = self.get_user_info(user_id).await? else {
+            tracing::info!("User ({user_id}) not found, removing all the sessions");
+            self.session_service.remove_all(user_id).await?;
+            return Ok(None);
+        };
+
+        let session = self
+            .session_service
+            .refresh(session_key, &user_info.identity, &user_info.roles, user_info.is_linked)
+            .await?;
+        Ok(session.map(|session| current_user(session, *session_key)))
     }
 
     #[tracing::instrument(level = "debug", skip_all)]

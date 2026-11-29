@@ -40,6 +40,16 @@ pub trait Sessions {
         is_linked: bool,
     ) -> impl Future<Output = Result<Option<Session>, SessionError>> + Send;
 
+    /// Rewrite the user data of an open session and start its lifetime again. A session that is expired or
+    /// missing is not touched and `None` is returned.
+    fn refresh_session_by_hash(
+        &mut self,
+        session_key_hash: &str,
+        identity: &Identity,
+        roles: &[String],
+        is_linked: bool,
+    ) -> impl Future<Output = Result<Option<Session>, SessionError>> + Send;
+
     fn delete_session_by_hash(
         &mut self,
         user_id: Uuid,
