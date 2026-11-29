@@ -7,7 +7,7 @@ use chrono::{Duration, Utc};
 use ring::rand::SystemRandom;
 use shine_infra::{
     db,
-    session::SessionKey,
+    session::{SessionKey, SessionStore, UserSessionError},
     web::{
         extracts::{ClientFingerprint, SiteInfo},
         TEST_STAGE,
@@ -307,4 +307,64 @@ async fn storing_an_existing_key_is_a_conflict_and_keeps_the_first_session() {
         .unwrap()
         .expect("the first session must survive the conflicting create");
     assert_eq!(kept.user.name, "first");
+}
+
+/// The identity writer and the shared read-only reader must agree on the stored format.
+#[test]
+async fn the_shared_reader_sees_what_identity_writes() {
+    let scope = &Uuid::new_v4().to_string()[..5];
+    let prefix = format!("{scope}_");
+    let session_manager = SessionService::new(create_db(scope).await);
+    let redis = db::redis::create_redis_pool(TEST_STAGE, &get_redis_cns())
+        .await
+        .unwrap();
+    // URL_SAFE_NO_PAD: 86 'A' chars decode to 64 zero bytes, a valid cookie key for tests.
+    let reader = SessionStore::new(None, &"A".repeat(86), &prefix, redis).unwrap();
+
+    let identity = Identity {
+        id: Uuid::new_v4(),
+        kind: IdentityKind::User,
+        name: "user".into(),
+        email: None,
+        is_email_confirmed: true,
+        created: Utc::now(),
+    };
+    let fingerprint = ClientFingerprint::from_agent("test".into()).unwrap();
+    let site_info = SiteInfo {
+        agent: "test".into(),
+        country: Some("US".into()),
+        region: None,
+        city: None,
+    };
+
+    // an empty role list must stay a list
+    let (session, session_key) = session_manager
+        .create(&identity, vec![], true, &fingerprint, &site_info)
+        .await
+        .unwrap();
+    let current = reader.get_current_user(identity.id, session_key).await.unwrap();
+    assert_eq!(current.user_id, identity.id);
+    assert_eq!(current.name, identity.name);
+    assert!(current.is_email_confirmed);
+    assert!(current.is_linked);
+    assert!(current.roles.is_empty());
+    assert_eq!(current.fingerprint, fingerprint.as_str());
+    assert_eq!(current.session_start, session.info.created_at);
+    assert_eq!(current.session_end, session.expire_at);
+
+    // an update done by identity is what the reader sees
+    let roles = vec!["R1".to_string()];
+    session_manager
+        .update_user_info(&session_key, &identity, &roles, false)
+        .await
+        .unwrap()
+        .expect("session should be open");
+    let current = reader.get_current_user(identity.id, session_key).await.unwrap();
+    assert_eq!(current.roles, roles);
+    assert!(!current.is_linked);
+
+    // a removed session is gone for the reader
+    session_manager.remove(identity.id, &session_key).await.unwrap();
+    let gone = reader.get_current_user(identity.id, session_key).await;
+    assert!(matches!(gone, Err(UserSessionError::SessionExpired)), "{gone:?}");
 }
