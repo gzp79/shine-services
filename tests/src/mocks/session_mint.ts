@@ -60,7 +60,11 @@ export class SessionMint {
         const content = await readFile(configPath, 'utf-8');
         const config = JSON.parse(content) as ServerTestConfig;
         const service = config.service;
-        return new SessionMint(service.sessionRedisCns, service.sessionTtl, service.sessionSecret);
+        return new SessionMint(
+            unrestrictedRedisUrl(service.sessionRedisCns),
+            service.sessionTtl,
+            service.sessionSecret
+        );
     }
 
     public async createUserSession(input: CreateUserSessionInput = {}): Promise<MintedSession> {
@@ -204,6 +208,15 @@ export class SessionMint {
     private sessionIdentity(userId: string, sessionKeyHex: string): string {
         return `${userId}:${sessionKeyHex}`;
     }
+}
+
+// The configured session store connection is the read-only `shine` ACL user. The mint writes sessions directly,
+// so it connects without credentials, as the unrestricted default user of the test Redis.
+function unrestrictedRedisUrl(cns: string): string {
+    const url = new URL(cns);
+    url.username = '';
+    url.password = '';
+    return url.toString();
 }
 
 function decodeBase64UrlNoPad(value: string): Buffer {

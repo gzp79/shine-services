@@ -4,14 +4,47 @@ use shine_infra::{
     session::{SessionKey, SessionStore},
     web::TEST_STAGE,
 };
-use shine_infra_testing::db::redis::get_redis_cns_direct;
+use shine_infra_testing::db::redis::{get_redis_cns_direct, get_redis_cns_direct_as, RedisUser};
 use shine_test::test;
 use uuid::Uuid;
 
+async fn shine_pool() -> shine_infra::db::redis::RedisConnectionPool {
+    create_redis_pool(TEST_STAGE, &get_redis_cns_direct_as(RedisUser::Shine))
+        .await
+        .unwrap()
+}
+
+#[test(serial = "session-store")]
+async fn the_session_reader_user_cannot_write() {
+    let pool = shine_pool().await;
+    let mut connection = pool.get().await.unwrap();
+
+    let write: Result<i64, _> = redis::cmd("HSET")
+        .arg("session:{00}:never-written")
+        .arg("field")
+        .arg("value")
+        .query_async(&mut *connection)
+        .await;
+    assert!(write.unwrap_err().to_string().contains("NoPerm"));
+
+    let delete: Result<i64, _> = redis::cmd("DEL")
+        .arg("session:{00}:never-written")
+        .query_async(&mut *connection)
+        .await;
+    assert!(delete.unwrap_err().to_string().contains("NoPerm"));
+
+    let foreign_key: Result<Option<String>, _> = redis::cmd("GET")
+        .arg("cmd-inbox:some-stream")
+        .query_async(&mut *connection)
+        .await;
+    assert!(foreign_key.unwrap_err().to_string().contains("NoPerm"));
+}
+
 #[test(serial = "session-store")]
 async fn current_user_lookup_does_not_extend_redis_expiry() {
+    // the test seeds the session as the unrestricted user, the reader under test connects as its own ACL user
     let redis = create_redis_pool(TEST_STAGE, &get_redis_cns_direct()).await.unwrap();
-    let store = SessionStore::new(None, &"A".repeat(86), "", redis.clone()).unwrap();
+    let store = SessionStore::new(None, &"A".repeat(86), "", shine_pool().await).unwrap();
     let user_id = Uuid::new_v4();
     let session_key = SessionKey::from_hex("0123456789abcdef0123456789abcdef").unwrap();
     let key_hash = session_key.key_hash();

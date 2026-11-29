@@ -1,0 +1,4 @@
+user default on nopass ~* &* +@all
+user identity on >identity-dev ~session:* +ping +evalsha +script|load +hget +hset +hdel +hgetall +del +pexpire +pttl +time
+user shine on >shine-dev ~session:* +ping +evalsha +script|load +hget +time
+user builder on >builder-dev ~cmd-inbox:* ~hub-connection:* +@all -@admin -@dangerous +info +config|get

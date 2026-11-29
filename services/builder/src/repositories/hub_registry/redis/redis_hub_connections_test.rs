@@ -4,7 +4,7 @@ use crate::repositories::hub_registry::{
     redis::{hub_connection_key, RedisHubConnectionDb},
     HubConnection, HubConnectionDb, HubConnections,
 };
-use shine_infra_testing::db::redis::TestRedis;
+use shine_infra_testing::db::redis::{RedisUser, TestRedis};
 use shine_test::test;
 use uuid::Uuid;
 
@@ -16,8 +16,11 @@ struct TestRegistry {
 }
 
 async fn registry() -> TestRegistry {
+    // the registry under test runs as the builder user and bypasses the proxy; `redis` inspects and cleans up
     let redis = TestRedis::from_env().await;
-    let db = RedisHubConnectionDb::new(&redis.direct_pool, TTL).await.unwrap();
+    let db = RedisHubConnectionDb::new(&TestRedis::direct_pool(RedisUser::Builder).await, TTL)
+        .await
+        .unwrap();
     TestRegistry { redis, db }
 }
 

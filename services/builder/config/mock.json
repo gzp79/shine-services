@@ -1,7 +1,7 @@
 {
   "builder": {
     "db": {
-      "redisCns": "redis://redis.mockbox.foo:6379?timeout=3000&pool_timeout=5000",
+      "redisCns": "redis://builder:builder-dev@redis.mockbox.foo:6379?timeout=3000&pool_timeout=5000",
       "sqlCns": "postgres://username:password@postgres.mockbox.foo:5432/database-builder?sslmode=disable&connect_timeout=3&pool_timeout=5"
     },
     "ws": {

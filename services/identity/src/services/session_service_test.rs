@@ -13,23 +13,21 @@ use shine_infra::{
         TEST_STAGE,
     },
 };
-use shine_infra_testing::db::redis::get_redis_cns;
+use shine_infra_testing::db::redis::{get_redis_cns, get_redis_cns_as, RedisUser};
 use shine_test::test;
 use uuid::Uuid;
 
-async fn create_db(scope: &str) -> impl SessionDb {
-    let cns = get_redis_cns();
+async fn create_db() -> impl SessionDb {
+    let cns = get_redis_cns_as(RedisUser::Identity);
     let redis = db::redis::create_redis_pool(TEST_STAGE, cns.as_str()).await.unwrap();
-    RedisSessionDb::new(&redis, format!("{scope}_"), Duration::seconds(1000))
+    RedisSessionDb::new(&redis, String::new(), Duration::seconds(1000))
         .await
         .unwrap()
 }
 
 #[test]
 async fn create_get_remove() {
-    let scope = &Uuid::new_v4().to_string()[..5];
-    tracing::debug!("test scope: {scope}");
-    let session_manager = SessionService::new(create_db(scope).await);
+    let session_manager = SessionService::new(create_db().await);
 
     let identity = Identity {
         id: Uuid::new_v4(),
@@ -60,7 +58,7 @@ async fn create_get_remove() {
         .unwrap();
     let mut redis_connection = raw_redis.get().await.unwrap();
     let hash_key = format!(
-        "{scope}_session:{{{:02x}}}:{}",
+        "session:{{{:02x}}}:{}",
         identity.id.as_bytes()[0] % 64,
         identity.id.as_simple()
     );
@@ -108,9 +106,7 @@ async fn create_get_remove() {
 
 #[test]
 async fn update_invalid_key() {
-    let scope = &Uuid::new_v4().to_string()[..5];
-    tracing::debug!("test scope: {scope}");
-    let session_manager = SessionService::new(create_db(scope).await);
+    let session_manager = SessionService::new(create_db().await);
 
     let random = SystemRandom::new();
 
@@ -133,9 +129,7 @@ async fn update_invalid_key() {
 
 #[test]
 async fn create_update() {
-    let scope = &Uuid::new_v4().to_string()[..5];
-    tracing::debug!("test scope: {scope}");
-    let session_manager = SessionService::new(create_db(scope).await);
+    let session_manager = SessionService::new(create_db().await);
 
     let identity1 = Identity {
         id: Uuid::new_v4(),
@@ -196,9 +190,7 @@ async fn create_update() {
 
 #[test]
 async fn create_many_remove_all() {
-    let scope = &Uuid::new_v4().to_string()[..5];
-    tracing::debug!("test scope: {scope}");
-    let session_manager = SessionService::new(create_db(scope).await);
+    let session_manager = SessionService::new(create_db().await);
 
     let identity = Identity {
         id: Uuid::new_v4(),
@@ -255,8 +247,7 @@ async fn create_many_remove_all() {
 
 #[test]
 async fn storing_an_existing_key_is_a_conflict_and_keeps_the_first_session() {
-    let scope = &Uuid::new_v4().to_string()[..5];
-    let db = create_db(scope).await;
+    let db = create_db().await;
     let identity = Identity {
         id: Uuid::new_v4(),
         kind: IdentityKind::User,
@@ -312,14 +303,12 @@ async fn storing_an_existing_key_is_a_conflict_and_keeps_the_first_session() {
 /// The identity writer and the shared read-only reader must agree on the stored format.
 #[test]
 async fn the_shared_reader_sees_what_identity_writes() {
-    let scope = &Uuid::new_v4().to_string()[..5];
-    let prefix = format!("{scope}_");
-    let session_manager = SessionService::new(create_db(scope).await);
-    let redis = db::redis::create_redis_pool(TEST_STAGE, &get_redis_cns())
+    let session_manager = SessionService::new(create_db().await);
+    let redis = db::redis::create_redis_pool(TEST_STAGE, &get_redis_cns_as(RedisUser::Shine))
         .await
         .unwrap();
     // URL_SAFE_NO_PAD: 86 'A' chars decode to 64 zero bytes, a valid cookie key for tests.
-    let reader = SessionStore::new(None, &"A".repeat(86), &prefix, redis).unwrap();
+    let reader = SessionStore::new(None, &"A".repeat(86), "", redis).unwrap();
 
     let identity = Identity {
         id: Uuid::new_v4(),

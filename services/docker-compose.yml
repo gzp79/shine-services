@@ -16,8 +16,11 @@ services:
       - shine
 
   redis:
-    image: redis:latest
-    command: redis-server
+    # The minimum supported version (MIN_REDIS_VERSION), so a newer-only command fails here and not in production.
+    image: redis:6.2
+    command: redis-server --aclfile /usr/local/etc/redis/users.acl
+    volumes:
+      - ./docker/redis/users.acl:/usr/local/etc/redis/users.acl:ro
     ports:
       - 26379:6379
     networks:
