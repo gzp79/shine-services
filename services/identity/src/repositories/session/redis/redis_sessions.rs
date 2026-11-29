@@ -20,6 +20,14 @@ local expiry_field = field .. ':expires_at'
 local max_field = field .. ':max_expires_at'
 -- a session key is never reused, not even by an expired entry that was not pruned yet
 if redis.call('HEXISTS', hash, field .. ':info') == 1 then return nil end
+-- the user's entries that are over are removed here, so abandoned sessions cannot pile up
+local values = redis.call('HGETALL', hash)
+for i = 1, #values, 2 do
+    if string.sub(values[i], -11) == ':expires_at' and tonumber(values[i + 1]) <= now_ms then
+        local other = string.sub(values[i], 1, #values[i] - 11)
+        redis.call('HDEL', hash, other .. ':info', other .. ':user', values[i], other .. ':max_expires_at')
+    end
+end
 local max_expiry = now_ms + tonumber(ARGV[5]) * 1000
 local new_expiry = math.min(now_ms + tonumber(ARGV[4]) * 1000, max_expiry)
 redis.call('HSET', hash,

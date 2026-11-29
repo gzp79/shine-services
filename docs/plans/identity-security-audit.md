@@ -4,7 +4,7 @@ Non-SDP investigation notes. Not kept in sync with the code.
 
 Fresh audit of `services/identity`: HTTP routes, auth handlers, services, PostgreSQL/Redis repositories, SQL migrations, the identity-specific OAuth2/OIDC/CAPTCHA/SMTP integrations, and directly used local `shine-infra` session-cookie extraction, permission, event-bus, web and DB-pool code. No Git commands were used. No repository documentation was used other than `docs/plans/builder-security-audit.md`, read only to match this report's format. No network, live system, install, build, clippy, or test was run.
 
-**Status:** `NEEDS ATTENTION`. Five confirmed findings: one High, three Medium, and one Low. This is not a statement that the service is secure; see [Limitations](#limitations).
+**Status:** `NEEDS ATTENTION`. Five confirmed findings: four Medium and one Low, after the session store refactor lowered I1 from High and I2 from Medium (see the follow-up below). This is not a statement that the service is secure; see [Limitations](#limitations).
 
 **Line numbers** are pointers into the current code tree and may drift.
 
@@ -12,47 +12,57 @@ Fresh audit of `services/identity`: HTTP routes, auth handlers, services, Postgr
 
 | ID | Sev | Area | Finding |
 |----|-----|------|---------|
-| I1 | High | session / deletion | A deleted identity can remain authenticated through a Redis session after failed cleanup or a delete-vs-login race |
-| I2 | Medium | authorization / concurrency | Revoked roles can remain effective through stale Redis session snapshots after refresh failure or role-change-vs-login race |
+| I1 | Medium (was High) | session / deletion | A deleted identity can remain authenticated, for at most one session lifetime, through a Redis session after failed cleanup or a delete-vs-login race |
+| I2 | Low (was Medium) | authorization / concurrency | Revoked roles can remain effective, until the next refresh or the session end, in a stale Redis session snapshot after event failure or role-change-vs-login race |
 | I3 | Medium | CSRF / account lifecycle | A cross-site top-level GET can permanently delete an account when its username is known or guessable |
 | I4 | Medium | resource use / persistence | Expired token rows accumulate without bound and an authenticated endpoint returns the full list |
 | I5 | Low | resource use / authentication | Supplying an Authorization header to role APIs triggers a costly bcrypt check before permissions are decided |
 
-**High-priority cross-cutting follow-up:** [Sessions in Redis as Lua scripts](session-redis-lua.md) should be prioritized because atomic session operations could reduce races and consistency failures that contribute to I1 and I2. This refactor is not a complete fix for either finding: session creation must still be prevented from accepting stale identity or role state, and authentication must fail closed when authorization state is stale.
+**Session store refactor (done):** sessions are now written only by atomic Lua scripts, readers never write, and the design is in [Session](../services/identity/session.md). Relevant to I1 and I2:
+
+- A session no longer lives on use. Reads do not extend it; only `POST /api/auth/user/session/refresh` does, for `service.sessionTtl` (2100 s), never past the hard cap `ttlSessionMax` (default 7 days) from creation.
+- Refresh reconciles with PostgreSQL: a deleted identity gets all its sessions removed and a 401, and the user data (roles, flags) of the session is rewritten from the database.
+- Redis ACL users: only `identity` can write sessions; `shine`, used by every other service and by identity's own request check, is read only.
+
+What is **not** solved: a stale or deleted-identity session still authenticates until its expiry or its next refresh, and event failures are still only logged. Closing that window needs the invalidation barrier (a per-user version or tombstone checked by the create script and the reader), which the atomic scripts now make simple to add. Until it exists, the window is at most `sessionTtl`. The older plan [Sessions in Redis as Lua scripts](session-redis-lua.md) is implemented and superseded by the design doc.
 
 ---
 
 ## Authentication, authorization and session state
 
-### I1. Deleted identities can remain authenticated through cached Redis sessions (High)
+### I1. Deleted identities can remain authenticated through cached Redis sessions (Medium, was High)
 
-**Where:** `services/identity/src/services/user_service.rs:96-101`; `services/identity/src/main.rs:31-42`; `services/identity/src/handlers/delete_user_handler.rs:86-98`; `crates/shine-infra/src/session/current_user.rs:108-122`; `crates/shine-infra/src/session/current_user_service.rs:115-148`.
+**Where:** `services/identity/src/services/user_service.rs:96-101`; `services/identity/src/main.rs:31-42`; `services/identity/src/handlers/delete_user_handler.rs:86-98`; `crates/shine-infra/src/session/current_user.rs`; `crates/shine-infra/src/session/session_store.rs`.
 
 Account deletion deletes the PostgreSQL identity and then publishes an in-process `UserEvent::Deleted`. The subscriber handles deletion by asking `refresh_user_session` to look the identity up and remove sessions when it is absent. Subscriber errors are caught and only logged. The deletion handler also separately calls `remove_all`, but that error too is only logged and deletion still returns success. Redis sessions are not part of the PostgreSQL cascade.
 
 There is also a concrete ordering race even when Redis is healthy: login reads identity/role information before storing its session (`CredentialHandler::establish` → `UserSessionHandler::create_user_session`). Deletion can commit and its event handler can scan/remove all existing Redis sessions after those reads but before the in-flight login writes its new session. That session is created after the cleanup scan. The response can then establish credentials for the already-deleted identity.
 
-The shared `CheckedCurrentUser` extractor validates the signed cookie against Redis session data and does not query PostgreSQL to confirm that the identity still exists. Successful extraction extends the Redis TTL (`current_user_service.rs:129-148`). Thus a session surviving cleanup or created in the race can continue authenticating and can remain active while requests keep refreshing it.
+The shared `CheckedCurrentUser` extractor validates the signed cookie against Redis session data and does not query PostgreSQL to confirm that the identity still exists. Extraction no longer extends the session, so a session surviving cleanup or created in the race authenticates until its expiry, `service.sessionTtl` (35 minutes) after its creation or last refresh, at most.
 
-**Impact:** A deleted account can continue to authenticate with cached permissions, potentially including `SuperAdmin`, in the identity service and any service trusting the shared current-user session cache.
+**Impact:** A deleted account can continue to authenticate with cached permissions, potentially including `SuperAdmin`, in the identity service and any service trusting the shared session store, for up to one session lifetime.
 
 **Guards checked:** Identity-owned PostgreSQL rows are cascaded, and both event-driven and explicit Redis cleanup are attempted. Neither is atomic with session creation or guaranteed to succeed. The in-memory event bus is not durable; the handler logs failures rather than invalidating authentication. Session verification relies on Redis data alone.
 
 **Fix:** Make deletion and session invalidation robust to concurrent session creation, e.g. a durable identity/session generation or tombstone checked during session creation and authentication, plus durable cleanup/retry. Avoid reporting deletion complete while authorization-bearing sessions may remain valid.
 
-### I2. Revoked roles can remain effective in cached session snapshots (Medium)
+**Status after the session refactor:** the unbounded part is fixed. A leftover session cannot be kept alive: its owner's refresh finds the identity missing, removes all sessions of the user and answers 401, and without a refresh it expires within `sessionTtl`. Open: the window of up to `sessionTtl`, the swallowed cleanup errors, and the delete-vs-login race itself; the invalidation barrier closes them.
 
-**Where:** `services/identity/src/services/role_service.rs:41-46`; `services/identity/src/main.rs:31-42`; `services/identity/src/handlers/user_session_handler.rs:81-89,109-129`; `services/identity/src/repositories/session/redis/redis_sessions.rs:209-223`; `crates/shine-infra/src/session/current_user.rs:108-122`.
+### I2. Revoked roles can remain effective in cached session snapshots (Low, was Medium)
+
+**Where:** `services/identity/src/services/role_service.rs:41-46`; `services/identity/src/main.rs:31-42`; `services/identity/src/handlers/user_session_handler.rs`; `services/identity/src/repositories/session/redis/redis_sessions.rs`; `crates/shine-infra/src/session/current_user.rs`.
 
 Role removal updates PostgreSQL and publishes `UserEvent::RoleChange`. The subscriber refreshes the user's sessions by first scanning Redis for session hashes and then updating those sessions. `update_all` returns on the first error; the event subscriber logs and suppresses failures. No durable retry, role-version check, or DB-backed authorization check on subsequent requests was found. All route permission checks use `CheckedCurrentUser.roles`, loaded from the Redis snapshot.
 
 A stale role can also result without a Redis error: an in-flight login may read the old roles in `create_user_session`; the role-removal event can complete its `find_all_session_hashes_by_user` scan before that login writes the session; then the login stores a new session carrying the old roles after the refresh has finished. That snapshot has no automatic reconciliation path.
 
-**Impact:** A removed `SuperAdmin` or other privileged role can continue granting permissions on an existing or racing session. If requests continue, session TTL refresh makes the stale authorization state potentially unbounded.
+**Impact:** A removed `SuperAdmin` or other privileged role can continue granting permissions on an existing or racing session. Originally the stale state was potentially unbounded, because every request extended the session; now it ends at the next refresh, which rewrites the roles from PostgreSQL, or at the session expiry.
 
 **Guards checked:** Role data is updated in PostgreSQL before event publication, and the event handler attempts a session refresh. The Redis snapshot scan/update is not atomic with session creation, errors are swallowed, and request authorization does not compare the snapshot with authoritative role state.
 
 **Fix:** Couple role/session versions, invalidate sessions on privilege removal, or use durable refresh/retry and ensure newly created sessions cannot publish a version older than the role change. Authorization should fail closed for stale role snapshots.
+
+**Status after the session refactor:** every update and refresh is one atomic script that cannot resurrect a removed or expired session, and a refresh rewrites the roles from PostgreSQL. Reduced to a bounded window (a refresh interval, 30 minutes by the client schedule, and at most `sessionTtl`). Open: event errors are still only logged, a login racing a role change can still store the old roles, and there is no version check that makes a stale snapshot fail closed; the invalidation barrier closes them.
 
 ### I3. Cross-site GET can permanently delete a signed-in user's identity (Medium)
 

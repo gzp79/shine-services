@@ -587,9 +587,84 @@ async fn refreshing_a_session_without_a_max_age_is_refused() {
 }
 
 #[test]
+async fn refreshing_an_expired_session_fails_and_removes_its_entry() {
+    let short_session_manager = SessionService::new(create_db_with(1, 100).await);
+    let long_session_manager = SessionService::new(create_db_with(1000, 100_000).await);
+    let identity = test_identity();
+    let (_, expiring_key) = create_session_for(&short_session_manager, &identity).await;
+    // a longer living session of the same user keeps the user's hash, and with it the expired entry, in the store
+    let (_, living_key) = create_session_for(&long_session_manager, &identity).await;
+
+    tokio::time::sleep(std::time::Duration::from_millis(1200)).await;
+    let refreshed = short_session_manager
+        .refresh(&expiring_key, &identity, &[], false)
+        .await
+        .unwrap();
+    assert!(refreshed.is_none());
+
+    let redis = db::redis::create_redis_pool(TEST_STAGE, &get_redis_cns())
+        .await
+        .unwrap();
+    let hash_key = format!(
+        "session:{{{:02x}}}:{}",
+        identity.id.as_bytes()[0] % 64,
+        identity.id.as_simple()
+    );
+    let mut connection = redis.get().await.unwrap();
+    let expired_entry: i64 = redis::cmd("HEXISTS")
+        .arg(&hash_key)
+        .arg(format!("{}:info", expiring_key.key_hash()))
+        .query_async(&mut *connection)
+        .await
+        .unwrap();
+    assert_eq!(expired_entry, 0, "the refresh removes the entry it found expired");
+
+    // the other session is untouched
+    assert!(long_session_manager
+        .find(identity.id, &living_key)
+        .await
+        .unwrap()
+        .is_some());
+}
+
+#[test]
+async fn creating_a_session_removes_the_expired_entries_of_the_user() {
+    let short_session_manager = SessionService::new(create_db_with(1, 100).await);
+    let long_session_manager = SessionService::new(create_db_with(1000, 100_000).await);
+    let identity = test_identity();
+    create_session_for(&short_session_manager, &identity).await;
+    // a longer living session of the same user keeps the user's hash, and with it the expired entry, in the store
+    let (_, living_key) = create_session_for(&long_session_manager, &identity).await;
+
+    tokio::time::sleep(std::time::Duration::from_millis(1200)).await;
+    let (_, new_key) = create_session_for(&long_session_manager, &identity).await;
+
+    // four fields per session: only the two live sessions are left
+    let redis = db::redis::create_redis_pool(TEST_STAGE, &get_redis_cns())
+        .await
+        .unwrap();
+    let hash_key = format!(
+        "session:{{{:02x}}}:{}",
+        identity.id.as_bytes()[0] % 64,
+        identity.id.as_simple()
+    );
+    let fields: i64 = redis::cmd("HLEN")
+        .arg(&hash_key)
+        .query_async(&mut *redis.get().await.unwrap())
+        .await
+        .unwrap();
+    assert_eq!(fields, 8, "the expired entry is removed by the create");
+    for key in [&living_key, &new_key] {
+        assert!(long_session_manager.find(identity.id, key).await.unwrap().is_some());
+    }
+}
+
+#[test]
 async fn storing_an_existing_key_is_a_conflict_even_when_the_session_expired() {
-    // an expired entry stays in the store until something prunes it; create never overwrites an entry
-    let db = create_db_with(1, 100).await;
+    // an expired entry stays in the user's hash until something prunes it, and a longer living session of the
+    // same user keeps that hash alive; create never overwrites an entry
+    let short_db = create_db_with(1, 100).await;
+    let long_db = create_db_with(1000, 100_000).await;
     let identity = test_identity();
     let site_info = SiteInfo {
         agent: "test".into(),
@@ -599,7 +674,7 @@ async fn storing_an_existing_key_is_a_conflict_even_when_the_session_expired() {
     };
     let key_hash = "cd".repeat(32);
 
-    let mut ctx = db.create_context().await.unwrap();
+    let mut ctx = short_db.create_context().await.unwrap();
     ctx.store_session(
         Utc::now(),
         key_hash.clone(),
@@ -611,6 +686,21 @@ async fn storing_an_existing_key_is_a_conflict_even_when_the_session_expired() {
     )
     .await
     .unwrap();
+    long_db
+        .create_context()
+        .await
+        .unwrap()
+        .store_session(
+            Utc::now(),
+            "ef".repeat(32),
+            "fp".into(),
+            &site_info,
+            &identity,
+            vec![],
+            false,
+        )
+        .await
+        .unwrap();
 
     tokio::time::sleep(std::time::Duration::from_millis(1200)).await;
     let conflict = ctx

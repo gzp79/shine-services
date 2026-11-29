@@ -124,7 +124,7 @@ The local and CI Redis is the same setup: the minimum supported version (`redis:
 
 | User | Config key | Keys | Used for |
 |---|---|---|---|
-| `identity` | `identity.db.redisCns` | `session:*` | session create / update / delete (see [session lifecycle](identity/session-lifecycle.md)) |
+| `identity` | `identity.db.redisCns` | `session:*` | session create / update / delete (see [session](identity/session.md)) |
 | `shine` | `service.sessionRedisCns` | `session:*` | read-only current-user check, shared by identity and builder |
 | `builder` | `builder.db.redisCns` | `cmd-inbox:*`, `hub-connection:*` | command inbox streams, hub connection registry |
 

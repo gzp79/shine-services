@@ -1,7 +1,7 @@
 use chrono::{Duration, Utc};
 use shine_infra::{
     db::redis::create_redis_pool,
-    session::{SessionKey, SessionStore},
+    session::{SessionKey, SessionStore, UserSessionError},
     web::TEST_STAGE,
 };
 use shine_infra_testing::db::redis::{get_redis_cns_direct, get_redis_cns_direct_as, RedisUser};
@@ -147,4 +147,75 @@ async fn current_user_lookup_does_not_extend_redis_expiry() {
         .query_async(&mut *connection)
         .await
         .unwrap();
+}
+
+#[test(serial = "session-store")]
+async fn batch_lookup_returns_one_result_per_session_in_order() {
+    let redis = create_redis_pool(TEST_STAGE, &get_redis_cns_direct()).await.unwrap();
+    let store = SessionStore::new(None, &"A".repeat(86), "", shine_pool().await).unwrap();
+    let mut connection = redis.get().await.unwrap();
+
+    let live_key = SessionKey::from_hex("0123456789abcdef0123456789abcdef").unwrap();
+    let expired_key = SessionKey::from_hex("fedcba9876543210fedcba9876543210").unwrap();
+    let missing_key = SessionKey::from_hex("00112233445566778899aabbccddeeff").unwrap();
+    let (live_user, expired_user, missing_user) = (Uuid::new_v4(), Uuid::new_v4(), Uuid::new_v4());
+
+    let seed = [
+        (live_user, live_key, Utc::now() + Duration::seconds(600)),
+        (expired_user, expired_key, Utc::now() - Duration::seconds(10)),
+    ];
+    let mut keys = Vec::new();
+    for (user_id, key, expires_at) in seed {
+        let key_hash = key.key_hash();
+        let user_key = format!("session:{{{:02x}}}:{}", user_id.as_bytes()[0] % 64, user_id.as_simple());
+        let info = serde_json::json!({ "createdAt": Utc::now(), "fingerprint": "fp" });
+        let user = serde_json::json!({ "name": user_id.to_string(), "isEmailConfirmed": true, "isLinked": false, "roles": [] });
+        let _: () = redis::cmd("HSET")
+            .arg(&user_key)
+            .arg(format!("{key_hash}:info"))
+            .arg(info.to_string())
+            .arg(format!("{key_hash}:user"))
+            .arg(user.to_string())
+            .arg(format!("{key_hash}:expires_at"))
+            .arg(expires_at.timestamp_millis())
+            .query_async(&mut *connection)
+            .await
+            .unwrap();
+        keys.push(user_key);
+    }
+
+    let results = store
+        .get_current_users(&[
+            (missing_user, missing_key),
+            (live_user, live_key),
+            (expired_user, expired_key),
+            // right user, wrong session key
+            (live_user, missing_key),
+        ])
+        .await
+        .unwrap();
+
+    assert_eq!(results.len(), 4);
+    assert!(matches!(results[0], Err(UserSessionError::SessionExpired)));
+    assert_eq!(results[1].as_ref().unwrap().user_id, live_user);
+    assert_eq!(results[1].as_ref().unwrap().name, live_user.to_string());
+    assert!(matches!(results[2], Err(UserSessionError::SessionExpired)));
+    assert!(matches!(results[3], Err(UserSessionError::SessionExpired)));
+    assert!(store.get_current_users(&[]).await.unwrap().is_empty());
+
+    let valid = store
+        .are_sessions_valid(&[
+            (missing_user, missing_key),
+            (live_user, live_key),
+            (expired_user, expired_key),
+            (live_user, missing_key),
+        ])
+        .await
+        .unwrap();
+    assert_eq!(valid, vec![false, true, false, false]);
+    assert!(store.are_sessions_valid(&[]).await.unwrap().is_empty());
+
+    for key in keys {
+        let _: () = redis::cmd("DEL").arg(key).query_async(&mut *connection).await.unwrap();
+    }
 }

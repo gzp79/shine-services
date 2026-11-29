@@ -6,14 +6,12 @@ use crate::{
         tasks::{BackgroundTask, ConnectionTracker},
     },
 };
-use futures::{stream, StreamExt};
 use shine_infra::session::{SessionKey, SessionStore, UserSessionError};
 use std::{future::Future, sync::Arc};
 use uuid::Uuid;
 
-/// Session lookups in flight at once. The lookups are independent Redis round trips, a sequential pass
-/// would take `connections * latency` and could outlast the check interval.
-const CHECK_CONCURRENCY: usize = 32;
+/// Sessions checked per Redis round trip. The scripts run without interruption, the bound keeps them short.
+const CHECK_BATCH_SIZE: usize = 256;
 
 /// Periodic consumer that validates each locally-tracked connection's session and requests a
 /// targeted disconnect on expiry.
@@ -38,64 +36,85 @@ impl BackgroundTask for SessionChecker {
             .collect();
 
         let session_service = &self.session_service;
-        let verdicts = check_sessions(connections, CHECK_CONCURRENCY, |user_id, session_key| async move {
-            session_service.get_current_user(user_id, session_key).await.map(|_| ())
+        let outcome = check_sessions(connections, CHECK_BATCH_SIZE, |sessions| async move {
+            session_service.are_sessions_valid(&sessions).await
         })
         .await;
 
-        let mut skipped = 0usize;
-        let mut first_skipped = None;
-        for (user_id, connection_id, verdict) in verdicts {
-            match verdict {
-                // Session is valid; keep the connection.
-                Ok(()) => {}
-                // The session is definitively gone/invalid: close the connection.
-                Err(err @ (UserSessionError::SessionExpired | UserSessionError::SessionCompromised)) => {
-                    tracing::info!("[{user_id}] session-invalid ({err}); requesting hub disconnect");
-                    // Target the exact connection we validated. If the user reconnected with a new
-                    // connection meanwhile, the hub ignores this stale id and keeps the fresh session.
-                    let command = ControlCommand::DisconnectUser {
-                        user_id,
-                        connection_id,
-                        reason: DisconnectReason::SessionInvalid,
-                    };
-                    if let Err(err) = self.gateway.send_control(command) {
-                        tracing::error!("[{user_id}] Failed to send expiry disconnect command: {err:#?}");
-                    }
-                }
-                // Transient/infrastructure errors (Redis unavailable, pool exhausted, ...): skip, the next tick
-                // checks again. Reported once per tick, an outage would otherwise log once per connection.
-                Err(err) => {
-                    skipped += 1;
-                    first_skipped.get_or_insert(err);
-                }
+        for (user_id, connection_id) in outcome.invalid {
+            tracing::info!("[{user_id}] session-invalid; requesting hub disconnect");
+            // Target the exact connection we validated. If the user reconnected with a new
+            // connection meanwhile, the hub ignores this stale id and keeps the fresh session.
+            let command = ControlCommand::DisconnectUser {
+                user_id,
+                connection_id,
+                reason: DisconnectReason::SessionInvalid,
+            };
+            if let Err(err) = self.gateway.send_control(command) {
+                tracing::error!("[{user_id}] Failed to send expiry disconnect command: {err:#?}");
             }
         }
-        if let Some(err) = first_skipped {
-            tracing::warn!("session check skipped for {skipped} connections due to transient errors, first: {err:#?}");
+        // Transient/infrastructure errors (Redis unavailable, pool exhausted, ...): skip, the next tick
+        // checks again. Reported once per tick, an outage would otherwise log once per connection.
+        if let Some(err) = outcome.first_skipped {
+            tracing::warn!(
+                "session check skipped for {} connections due to transient errors, first: {err:#?}",
+                outcome.skipped
+            );
         }
     }
 }
 
-/// Checks the session of each connection with at most `concurrency` lookups in flight. The results come back
-/// in completion order, tagged with the connection they belong to.
+/// Result of checking the sessions of the tracked connections.
+#[derive(Default)]
+struct CheckOutcome {
+    /// Connections whose session is gone or expired: (user, connection).
+    invalid: Vec<(Uuid, Uuid)>,
+    /// Number of connections that could not be checked because of a transient error.
+    skipped: usize,
+    first_skipped: Option<UserSessionError>,
+}
+
+impl CheckOutcome {
+    fn skip(&mut self, count: usize, err: UserSessionError) {
+        self.skipped += count;
+        self.first_skipped.get_or_insert(err);
+    }
+}
+
+/// Checks the sessions of the connections, `batch_size` of them per lookup.
 async fn check_sessions<F, Fut>(
     connections: Vec<(Uuid, Uuid, SessionKey)>,
-    concurrency: usize,
-    check: F,
-) -> Vec<(Uuid, Uuid, Result<(), UserSessionError>)>
+    batch_size: usize,
+    lookup: F,
+) -> CheckOutcome
 where
-    F: Fn(Uuid, SessionKey) -> Fut,
-    Fut: Future<Output = Result<(), UserSessionError>>,
+    F: Fn(Vec<(Uuid, SessionKey)>) -> Fut,
+    Fut: Future<Output = Result<Vec<bool>, UserSessionError>>,
 {
-    let check = &check;
-    stream::iter(connections)
-        .map(|(user_id, connection_id, session_key)| async move {
-            (user_id, connection_id, check(user_id, session_key).await)
-        })
-        .buffer_unordered(concurrency)
-        .collect()
-        .await
+    let mut outcome = CheckOutcome::default();
+    for batch in connections.chunks(batch_size.max(1)) {
+        let sessions = batch.iter().map(|&(user_id, _, key)| (user_id, key)).collect();
+        match lookup(sessions).await {
+            Ok(valid) if valid.len() == batch.len() => {
+                for (&(user_id, connection_id, _), valid) in batch.iter().zip(valid) {
+                    if !valid {
+                        outcome.invalid.push((user_id, connection_id));
+                    }
+                }
+            }
+            Ok(valid) => {
+                let err = UserSessionError::RedisError(redis::RedisError::from((
+                    redis::ErrorKind::UnexpectedReturnType,
+                    "session check result count mismatch",
+                    format!("expected {}, got {}", batch.len(), valid.len()),
+                )));
+                outcome.skip(batch.len(), err);
+            }
+            Err(err) => outcome.skip(batch.len(), err),
+        }
+    }
+    outcome
 }
 
 #[cfg(test)]
