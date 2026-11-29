@@ -40,6 +40,47 @@ async fn the_session_reader_user_cannot_write() {
     assert!(foreign_key.unwrap_err().to_string().contains("NoPerm"));
 }
 
+// The reader may load and run scripts (its own lookup is one), but a script runs with the ACL of its caller.
+#[test(serial = "session-store")]
+async fn the_session_reader_user_cannot_write_through_a_script() {
+    let key = format!("session:{{00}}:script-write-probe-{}", Uuid::new_v4().simple());
+    let write_script = redis::Script::new("return redis.call('HSET', KEYS[1], 'field', 'value')");
+    let unrestricted = create_redis_pool(TEST_STAGE, &get_redis_cns_direct()).await.unwrap();
+    let mut unrestricted = unrestricted.get().await.unwrap();
+
+    // control: the same script does write for the session writer, so the probe can tell a write from a refusal
+    let writer = create_redis_pool(TEST_STAGE, &get_redis_cns_direct_as(RedisUser::Identity))
+        .await
+        .unwrap();
+    let written: i64 = write_script
+        .key(&key)
+        .invoke_async(&mut *writer.get().await.unwrap())
+        .await
+        .unwrap();
+    assert_eq!(written, 1);
+    let _: i64 = redis::cmd("DEL")
+        .arg(&key)
+        .query_async(&mut *unrestricted)
+        .await
+        .unwrap();
+
+    let reader = shine_pool().await;
+    let refused: Result<i64, _> = write_script
+        .key(&key)
+        .invoke_async(&mut *reader.get().await.unwrap())
+        .await;
+    assert!(
+        refused.unwrap_err().to_string().contains("can't run this command"),
+        "the reader must be refused inside the script"
+    );
+    let exists: i64 = redis::cmd("EXISTS")
+        .arg(&key)
+        .query_async(&mut *unrestricted)
+        .await
+        .unwrap();
+    assert_eq!(exists, 0, "nothing may have been written");
+}
+
 #[test(serial = "session-store")]
 async fn current_user_lookup_does_not_extend_redis_expiry() {
     // the test seeds the session as the unrestricted user, the reader under test connects as its own ACL user

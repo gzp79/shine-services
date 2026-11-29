@@ -41,7 +41,8 @@ local hash = KEYS[1]
 local field = ARGV[1]
 local expiry_field = field .. ':expires_at'
 local expiry = tonumber(redis.call('HGET', hash, expiry_field))
-if not expiry or expiry <= now_ms or not redis.call('HGET', hash, field .. ':info') then
+local info = redis.call('HGET', hash, field .. ':info')
+if not expiry or expiry <= now_ms or not info then
     redis.call('HDEL', hash, field .. ':info', field .. ':user', expiry_field)
     return nil
 end
@@ -49,7 +50,7 @@ local ttl = tonumber(ARGV[3]) * 1000
 expiry = now_ms + ttl
 redis.call('HSET', hash, field .. ':user', ARGV[2], expiry_field, expiry)
 if redis.call('PTTL', hash) < ttl then redis.call('PEXPIRE', hash, ttl) end
-return expiry
+return {info, expiry}
 "#,
     )
 });
@@ -281,7 +282,8 @@ impl Sessions for RedisSessionDbContext<'_> {
             is_linked,
             roles: roles.to_vec(),
         };
-        let expires_at_ms: Option<i64> = UPDATE_USER_SCRIPT
+        // the script returns the metadata too: a second read could find the session deleted in between
+        let updated: Option<(String, i64)> = UPDATE_USER_SCRIPT
             .key(self.key_for_user(identity.id))
             .arg(session_key_hash)
             .arg(serde_json::to_string(&user).map_err(|err| SessionError::from(RedisError::RawError(err.into())))?)
@@ -289,22 +291,10 @@ impl Sessions for RedisSessionDbContext<'_> {
             .invoke_async(&mut *self.client)
             .await
             .map_err(RedisError::RawError)?;
-        let Some(expires_at_ms) = expires_at_ms else {
+        let Some((info, expires_at_ms)) = updated else {
             return Ok(None);
         };
-        let info = self
-            .find_session_by_hash(identity.id, session_key_hash)
-            .await?
-            .ok_or(SessionError::InvalidKey)?
-            .info;
-        let info = RedisSessionInfo {
-            created_at: info.created_at,
-            fingerprint: info.fingerprint,
-            agent: info.site_info.agent,
-            country: info.site_info.country,
-            region: info.site_info.region,
-            city: info.site_info.city,
-        };
+        let info = serde_json::from_str(&info).map_err(|err| SessionError::from(RedisError::RawError(err.into())))?;
         create_session(identity.id, session_key_hash.to_string(), info, user, expires_at_ms).map(Some)
     }
 

@@ -1,14 +1,14 @@
 # Session Lifecycle & Access Control
 
-*Only identity may create, extend, or destroy a session; every other caller may confirm it's alive and keep it alive, nothing more.*
+*Only identity may create, refresh, update, or destroy a session; every other caller may only read and validate it.*
 
 ## Problem
 
-Identity and shine (builder) both need to know whether a user's session is still valid — but with very different needs. Identity creates, extends, and deletes sessions on login/logout. Every service — including identity's own request middleware — only needs to confirm a session is alive and keep its TTL alive on each check. Session storage access is split into two credentials — one that can write, one that can only read and keep-alive — so a bug or compromise in any service cannot forge or delete another user's session, and the blast radius of either side is bounded to what it actually needs.
+Identity and builder both need to know whether a user's session is valid, with very different needs. Identity creates, updates, refreshes, and deletes sessions on login, profile or role changes, the client's refresh call, and logout. Every service, including identity's own request middleware, only needs to look a session up and check that it is alive. The session store is split into two Redis credentials, one that can write and one that can only read, so a bug or compromise in any service cannot forge, extend, or delete another user's session. Redis holds the whole session snapshot (user data and metadata), so a request needs no call to identity or Postgres to be authenticated.
 
 ## Architecture
 
-Login and request handling take separate paths to the session store, each through its own credential.
+Login, refresh, and request handling take separate paths to the session store, each through its own credential.
 
 ```mermaid
 flowchart TD
@@ -18,82 +18,125 @@ flowchart TD
 
     subgraph Client
         direction LR
-        Login["<b>Login</b><br/>username / password, OAuth2, OIDC — out of scope here"]:::indigo
-        Req["<b>Authenticated request</b><br/>session cookie: user id + key hash"]:::indigo
+        Login["<b>Login</b><br/>username / password, OAuth2, OIDC (out of scope here)"]:::indigo
+        Refresh["<b>Refresh</b><br/>keeps an active session alive"]:::indigo
+        Req["<b>Authenticated request</b><br/>session cookie: user id + key"]:::indigo
     end
 
     subgraph Services
         direction LR
-        Identity["<b>identity</b><br/>credentials → session<br/>(login internals out of scope)"]:::blue
-        Shine["<b>shine</b><br/>cookie → session check<br/>every service, including identity itself"]:::blue
+        Identity["<b>identity</b><br/>credentials to session, refresh<br/>(login internals out of scope)"]:::blue
+        Shine["<b>shared session reader</b><br/>cookie to session check<br/>every service, including identity itself"]:::blue
     end
 
-    Store[("<b>Session store</b> (Redis)<br/>session:{user_id}:{hash}:sentinel and :data<br/>sentinel: immutable, TTL-bound<br/>data: rewritten on update, TTL-bound")]:::green
+    Store[("<b>Session store</b> (Redis)<br/>one hash per user, three fields per session<br/>expiry changes only through identity")]:::green
 
     Login -- "credentials" --> Identity
+    Refresh -- "cookie" --> Identity
     Req -- "cookie" --> Shine
-    Identity -- "create / extend / delete<br/>(connects as identity)" --> Store
-    Shine -- "read + keep-alive (TTL refresh)<br/>(connects as shine)" --> Store
+    Identity -- "create / update / refresh / delete<br/>(connects as identity)" --> Store
+    Shine -- "read only: lookup and validate<br/>(connects as shine)" --> Store
 ```
 
-Login creates the session: identity turns a validated credential into a stored session and hands the client a cookie carrying the user id and a key hash — the credential check itself is a black box here. Every later request goes the other way: the client presents that cookie, and whichever service is handling the request (including identity's own middleware) checks it against the session store and refreshes its TTL, without ever creating, modifying, or deleting a session. Identity opens two connections to the store to keep these paths separate — one as `identity` for its session repository (`services/identity/src/repositories/session/redis/redis_sessions.rs`), one as `shine` for the shared current-user check. Builder opens only the `shine` connection — it has no session-writing code path. The store is Redis; the split applies at the credential/ACL level, not in application code — the connection string alone determines what a caller can do.
+Login creates the session: identity turns a validated credential into a stored session and hands the client a cookie carrying the user id and the raw session key; the store only ever sees a hash of the key. Every later request goes the other way: the client presents the cookie, and whichever service handles it (including identity's own middleware) looks the session up and checks it, without ever changing it. Reads never extend a session. The lifetime is extended only by the refresh endpoint of identity, which the client calls on a timer while the user is active. Identity opens two connections to the session store, one as `identity` for its session repository and one as `shine` for the shared reader; builder reaches sessions only through the `shine` connection. The split is enforced by the Redis ACL, not by application code: the connection string alone determines what a caller can do.
 
-<details data-agent="implementation">
-<summary>Session key layout</summary>
+The refresh endpoint, `POST /api/auth/user/session/refresh`, authenticates like any other request and then extends the session in one step:
 
-Each session occupies two keys under one prefix, built from the user id and a hash of the client's raw session key (never the raw key itself — see the security note below):
+```mermaid
+sequenceDiagram
+    participant C as Client
+    participant I as identity
+    participant R as Redis
 
-```text
-session:<user_id>:<key_hash>:sentinel
-session:<user_id>:<key_hash>:data
+    C->>I: POST refresh (session cookie)
+    I->>R: lookup, read only (as shine)
+    R-->>I: session, or nothing when expired
+    alt session is alive
+        I->>R: refresh script (as identity)
+        R-->>I: new expiry
+        I-->>C: 200 sessionLength, remainingSessionTime
+    else expired or missing
+        I-->>C: 401 session expired
+    end
 ```
 
-| Key | Written by | Mutability | Contents |
-|---|---|---|---|
-| `:sentinel` | `identity` only, once at creation (`SETNX`) | Immutable — TTL-refreshed, never rewritten | created-at, fingerprint, agent/site info |
-| `:data` | `identity` only, at creation and on user-info update | Rewritten on update; TTL-refreshed | name, email-confirmed flag, linked flag, roles |
-
-A session counts as alive only if *both* keys exist. Splitting sentinel from data lets a concurrent update on `:data` during a logout not resurrect a session whose `:sentinel` was just deleted — the missing sentinel forces expiry regardless of a lingering or freshly-written `:data` key. See `services/identity/src/repositories/session/redis/redis_sessions.rs`.
-
-</details>
+The response carries the same `sessionLength` and `remainingSessionTime` fields (seconds) as the user info endpoint, so the client schedules its next refresh from a duration and never compares timestamps with its own clock. The session cookie has no expiry of its own, so a refresh sets no cookie.
 
 ## Key rules
 
 | Rule | Details |
 |---|---|
-| `shine` gets TTL refresh too, not just reads | The shared current-user check (`CurrentUserService::get_current_user`) refreshes both keys' TTL on every call, so a strictly read-only credential would break session keep-alive for every service. `shine` can extend a session's life but never create, modify, or destroy one. |
-| Only `identity` can create or delete sessions | Session creation (on login), data rewrite (on role/profile change), and deletion (logout, purge) are reachable only through the `identity` credential. |
-| Both credentials are scoped to the session keyspace | Neither can touch keys outside session storage, even though they share the same store instance. |
-| No unrestricted shared credential | Every consumer connects as either `identity` or `shine`. |
-| Store contents never reveal a usable session key | The client only ever holds the raw key; the store only ever holds `SHA-256(raw key)`, both as the key name and inside the stored records. Reading the store — with either credential — yields no value an attacker could replay as a session cookie. See the security note below. |
+| Only `identity` writes | Create, update of the user data, refresh, and delete are reachable only through the `identity` credential. `shine` can run the lookup script and nothing else; Redis checks every command a script calls against the caller's ACL, so it cannot write through a script either. |
+| Reads never change a session | The shared reader does not extend, prune, or rewrite anything. Only refresh and create set an expiry; updating the user data keeps the expiry. |
+| Lifetime | A session lives `service.sessionTtl` seconds from its creation or its last refresh. There is no other keep-alive, so an inactive session ends. |
+| The store owns the clock | Expiry is an epoch-millisecond timestamp taken from the Redis clock, so no service's clock matters. APIs return durations, not timestamps. |
+| Every store operation is atomic | Each operation is one Lua script or one Redis command: the conflict check of create, the liveness check of update and refresh, and the read of a whole session all happen in a single step. An update or refresh cannot resurrect a session that was deleted or expired a moment earlier, and a reader never sees a half-written session. |
+| Operations across stores are not atomic | The roles and link state read from Postgres and the session written to Redis are separate steps, so a session can be created with data older than a concurrent change; the role and profile events rewrite the snapshot afterwards. |
+| Expired is absent | A session past its expiry is treated as missing by every operation. Create may reuse its key, list drops it, and the user's hash itself expires with its newest session. |
+| Store contents never reveal a usable session key | The client holds the raw key; the store holds only `SHA-256(raw key)`, as part of the field names. Reading the store with either credential yields no value that can be replayed as a cookie. See the security note below. |
+| No key prefix | The ACL grants `session:*`, so the session `key_prefix` stays empty. |
 
 ## Config values
 
 | Config key | Consumer | Credential |
 |---|---|---|
-| `identity.db.redisCns` | Identity's own session repository (create/extend/delete) | `identity` |
-| `service.sessionRedisCns` | Shared current-user check — read by identity *and* builder | `shine` |
+| `identity.db.redisCns` | Identity's own session repository (create, update, refresh, delete) | `identity` |
+| `service.sessionRedisCns` | Shared session reader, used by identity and builder | `shine` |
+| `service.sessionTtl` | Lifetime of a session after creation or refresh, in seconds | none |
 
-`service.sessionRedisCns` is a top-level `service` config key, so it applies to every service that loads `ServiceConfig` — one `shine` credential covers all of them. `identity.db.redisCns` is identity-specific; builder's `DBConfig` has no session-store field at all, since builder never writes session data directly. Local dev env vars provide one source variable per credential.
+`service.sessionRedisCns` is a top-level `service` key, so it applies to every service that loads `ServiceConfig`; one `shine` credential covers all of them. `identity.db.redisCns` is identity-specific; builder never writes session data. The Redis users and their rules are defined in `services/docker/redis/users.acl`; see [Service Configuration](../configuration.md#redis-acl-users-prod-flyio--upstash) for how they are applied locally, in CI, and on Fly.
 
 ## File map
 
 | File | Role |
 |---|---|
-| `crates/shine-infra/src/db/redis.rs` | `create_redis_pool` — parses the connection string (including embedded credentials) and opens the pool; no code change needed, credentials travel in the URL. |
-| `crates/shine-infra/src/web/service_config.rs` | Declares `session_redis_cns` — the `shine`-credential connection string, shared by every service. |
-| `crates/shine-infra/src/session/current_user_service.rs` | `CurrentUserService::get_current_user` — the read/keep-alive path that runs as `shine`. |
-| `services/identity/src/repositories/db.rs` | Declares `redis_cns` on `DBConfig` — the `identity`-credential connection string, identity-only. |
-| `services/identity/src/repositories/session/redis/redis_sessions.rs` | Session create/extend/delete — the write path that runs as `identity`. |
-| `services/identity/server_config.test.json` | `identity.db.redisCns` value. |
-| `services/config/common.mock.json` | `service.sessionRedisCns` value, shared by identity and builder test and local configs via `beforeLayers`. |
-| `.vscode/tasks.json` | Local dev env vars for both connection strings, one source variable per credential. |
+| `crates/shine-infra/src/session/session_store.rs` | `SessionStore`: the read-only lookup that runs as `shine`. |
+| `crates/shine-infra/src/session/current_user.rs` | `CheckedCurrentUser` extractor: signed cookie, client fingerprint, then the lookup. |
+| `crates/shine-infra/src/session/session_key.rs` | `SessionKey`: the raw key and its stored hash. |
+| `crates/shine-infra/src/web/service_config.rs` | Declares `session_redis_cns`, the `shine` connection string shared by every service. |
+| `services/identity/src/repositories/session/redis/redis_sessions.rs` | The session scripts that write: create, update, refresh, delete, list; runs as `identity`. |
+| `services/identity/src/services/session_service.rs` | Session service over the repository. |
+| `services/identity/src/routes/auth/api/sessions.rs` | Session list and the refresh endpoint. |
+| `services/identity/src/repositories/db.rs` | Declares `redis_cns`, the `identity` connection string. |
+| `services/builder/src/services/hub/tasks/session_checker.rs` | Periodic check of every open WebSocket through the shared reader. |
+| `services/docker/redis/users.acl` | The Redis users and their key and command rules. |
+| `services/config/common.mock.json` | `service.sessionRedisCns` and `service.sessionTtl` for test and local runs. |
+| `services/identity/config/mock.json` | `identity.db.redisCns` for test and local runs. |
+
+<details data-agent="implementation">
+<summary>Session key layout</summary>
+
+One hash per user, with three fields per session, where `<h>` is the SHA-256 hex of the raw session key:
+
+```text
+session:{<shard>}:<user_id>
+  <h>:info        immutable metadata: createdAt, fingerprint, agent, country, region, city
+  <h>:user        user snapshot: name, isEmailConfirmed, isLinked, roles
+  <h>:expires_at  expiry, epoch milliseconds
+```
+
+`<user_id>` is the UUID without dashes. `<shard>` is the first byte of the user id modulo 64, two hex digits; Redis Cluster hashes only the part in braces, so all sessions of one user, and all users of a shard, share a slot. The shard count is part of the format. `info` and `user` are separate fields so an update replaces only `user` without decoding the roles.
+
+</details>
 
 <details data-agent="security">
-<summary>Why read access to the store doesn't leak a usable session key</summary>
+<summary>What read access to the store reveals</summary>
 
-The raw session key is 16 random bytes generated once, server-side, when a session is created (`SessionKey::new_random`, `services/identity/src/services/session_service.rs`). It is handed to the client in the signed session cookie and is never written to the store — the store only ever sees `SHA-256(raw key)`, computed by `hash_key()` in the same file. That hash is used both as the key name (`session:<user_id>:<hash>:{sentinel,data}`) and nowhere else; the stored sentinel/data records themselves don't embed the raw key or the hash again.
+The raw session key is 16 random bytes generated by `SessionKey::new_random` when a session is created. It goes to the client in the signed session cookie and is never stored: the store only sees `SHA-256(raw key)`, which with 128 bits of entropy cannot practically be inverted into a value that would authenticate. Compare the cookie-signing key, which would let an attacker forge a cookie; the store holds no equivalent secret.
 
-So a read of the session store — whether through the `identity` credential or the read-only `shine` credential, or via broader access such as a database dump or backup — exposes at most a user id and a SHA-256 hash. With 128 bits of entropy in the original key, that hash cannot practically be inverted or brute-forced back into a value that would authenticate as that session. Compare this to the fingerprint/cookie-signing key, which if exposed would let an attacker forge a session cookie — the session store itself carries no equivalent secret.
+A reader with either credential does see the snapshot: name, confirmation and link flags, roles, the client fingerprint, user agent, and coarse location. There is no email address. The fingerprint and location are what every service needs to validate a session, so they are readable by design, and the ACL keeps the store itself out of reach.
+
+</details>
+
+<details data-agent="test">
+<summary>Coverage</summary>
+
+| # | Case | Kind |
+|---|---|---|
+| 1 | Create, find, update, remove, remove all, and a key conflict that keeps the first session (`session_service_test.rs`) | Rust, real Redis, as `identity` |
+| 2 | The reader sees what identity writes, including an empty role list, an update, and a removal (`session_service_test.rs`) | Rust, `identity` writes, `shine` reads |
+| 3 | A lookup leaves the stored expiry untouched; `shine` is refused writes and foreign keys (`crates/shine-infra/tests/session_store.rs`) | Rust, as `shine` |
+| 4 | The hub check drops only connections whose session is invalid (`services/builder/src/services/hub/tests/lifecycle.rs`) | Rust, builder |
+| 5 | Login, logout, and session list through the HTTP API | Playwright |
 
 </details>

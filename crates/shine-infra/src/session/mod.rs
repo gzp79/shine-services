@@ -7,5 +7,5 @@ mod current_user;
 pub use self::current_user::*;
 mod user_session_error;
 pub use self::user_session_error::*;
-mod current_user_service;
-pub use self::current_user_service::*;
+mod session_store;
+pub use self::session_store::*;

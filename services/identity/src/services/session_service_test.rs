@@ -168,6 +168,8 @@ async fn create_update() {
     assert_eq!(session.info.key_hash, updated_session.info.key_hash);
     assert_eq!(identity2.id, updated_session.info.user_id);
     assert_eq!(fingerprint.as_str(), updated_session.info.fingerprint);
+    assert_eq!(session.info.created_at, updated_session.info.created_at);
+    assert_eq!(session.info.site_info, updated_session.info.site_info);
     assert_eq!(identity2.name, updated_session.user.name);
     assert_eq!(identity2.is_email_confirmed, updated_session.user.is_email_confirmed);
     assert_eq!(roles2, updated_session.user.roles);
