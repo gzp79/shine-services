@@ -40,7 +40,7 @@ impl AppState {
 
         let hub_service = HubService::builder(config.feature().hub.clone())
             .with_task_supervisor(core_services.task_supervisor.clone())
-            .with_session_service(core_services.current_user_service.clone())
+            .with_session_service(core_services.session_store.clone())
             .with_hub_registry(hub_registry)
             .with_stream_registry(|egress| {
                 standard_registry(

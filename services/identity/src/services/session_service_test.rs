@@ -1,6 +1,6 @@
 use crate::{
-    models::{Identity, IdentityKind, Session},
-    repositories::session::{redis::RedisSessionDb, SessionDb},
+    models::{Identity, IdentityKind, Session, SessionError},
+    repositories::session::{redis::RedisSessionDb, SessionDb, Sessions},
     services::SessionService,
 };
 use chrono::{Duration, Utc};
@@ -55,6 +55,23 @@ async fn create_get_remove() {
         .await
         .unwrap();
     tracing::debug!("session: {session:#?}");
+    let raw_redis = db::redis::create_redis_pool(TEST_STAGE, &get_redis_cns())
+        .await
+        .unwrap();
+    let mut redis_connection = raw_redis.get().await.unwrap();
+    let hash_key = format!(
+        "{scope}_session:{{{:02x}}}:{}",
+        identity.id.as_bytes()[0] % 64,
+        identity.id.as_simple()
+    );
+    let session_fields: Vec<String> = redis::cmd("HKEYS")
+        .arg(&hash_key)
+        .query_async(&mut *redis_connection)
+        .await
+        .unwrap();
+    assert!(session_fields.contains(&format!("{}:info", session.info.key_hash)));
+    assert!(session_fields.contains(&format!("{}:user", session.info.key_hash)));
+    assert!(session_fields.contains(&format!("{}:expires_at", session.info.key_hash)));
     assert_eq!(identity.id, session.info.user_id);
     assert_eq!(fingerprint.as_str(), session.info.fingerprint);
     assert_eq!(identity.name, session.user.name);
@@ -234,4 +251,60 @@ async fn create_many_remove_all() {
         .expect("Session should have been found");
     assert_eq!(session2.info.key_hash, found_session.info.key_hash);
     assert_eq!(identity2.id, found_session.info.user_id);
+}
+
+#[test]
+async fn storing_an_existing_key_is_a_conflict_and_keeps_the_first_session() {
+    let scope = &Uuid::new_v4().to_string()[..5];
+    let db = create_db(scope).await;
+    let identity = Identity {
+        id: Uuid::new_v4(),
+        kind: IdentityKind::User,
+        name: "first".into(),
+        email: None,
+        is_email_confirmed: false,
+        created: Utc::now(),
+    };
+    let site_info = SiteInfo {
+        agent: "test".into(),
+        country: None,
+        region: None,
+        city: None,
+    };
+    let key_hash = "ab".repeat(32);
+
+    let mut ctx = db.create_context().await.unwrap();
+    ctx.store_session(
+        Utc::now(),
+        key_hash.clone(),
+        "fp".into(),
+        &site_info,
+        &identity,
+        vec![],
+        false,
+    )
+    .await
+    .unwrap();
+
+    let mut other = identity.clone();
+    other.name = "second".into();
+    let conflict = ctx
+        .store_session(
+            Utc::now(),
+            key_hash.clone(),
+            "fp".into(),
+            &site_info,
+            &other,
+            vec![],
+            false,
+        )
+        .await;
+    assert!(matches!(conflict, Err(SessionError::KeyConflict)), "{conflict:?}");
+
+    let kept = ctx
+        .find_session_by_hash(identity.id, &key_hash)
+        .await
+        .unwrap()
+        .expect("the first session must survive the conflicting create");
+    assert_eq!(kept.user.name, "first");
 }

@@ -7,7 +7,7 @@ use crate::{
     },
 };
 use futures::{stream, StreamExt};
-use shine_infra::session::{CurrentUserService, SessionKey, UserSessionError};
+use shine_infra::session::{SessionKey, SessionStore, UserSessionError};
 use std::{future::Future, sync::Arc};
 use uuid::Uuid;
 
@@ -18,12 +18,12 @@ const CHECK_CONCURRENCY: usize = 32;
 /// Periodic consumer that validates each locally-tracked connection's session and requests a
 /// targeted disconnect on expiry.
 pub struct SessionChecker {
-    session_service: Arc<CurrentUserService>,
+    session_service: Arc<SessionStore>,
     gateway: HubGateway,
 }
 
 impl SessionChecker {
-    pub fn new(session_service: Arc<CurrentUserService>, gateway: HubGateway) -> Self {
+    pub fn new(session_service: Arc<SessionStore>, gateway: HubGateway) -> Self {
         Self { session_service, gateway }
     }
 }

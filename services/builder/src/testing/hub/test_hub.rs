@@ -19,7 +19,7 @@ use crate::{
 };
 use shine_core::tokio::TaskSupervisor;
 use shine_game::replica::StreamId;
-use shine_infra::session::{CurrentUserService, SessionKey};
+use shine_infra::session::{SessionKey, SessionStore};
 use shine_infra_testing::db::{postgres::TestPg, redis::TestRedis};
 use std::{collections::HashMap, sync::Arc, time::Duration, vec};
 use tokio::{sync::mpsc, time::timeout};
@@ -88,8 +88,7 @@ impl TestHub {
 
         // URL_SAFE_NO_PAD: 86 'A' chars decode to 64 zero bytes, a valid cookie key for tests.
         let cookie_secret = "A".repeat(86);
-        let session_service =
-            Arc::new(CurrentUserService::new(None, &cookie_secret, "", 120, redis.pool.clone()).unwrap());
+        let session_store = Arc::new(SessionStore::new(None, &cookie_secret, "", redis.pool.clone()).unwrap());
 
         let registry = RedisHubConnectionDb::new(&redis.pool, 120).await.unwrap();
         let direct_registry = RedisHubConnectionDb::new(&redis.direct_pool, 120).await.unwrap();
@@ -100,7 +99,7 @@ impl TestHub {
         let supervisor = TaskSupervisor::new();
         let mut hub_builder = HubService::builder(hub_config)
             .with_task_supervisor(supervisor.clone())
-            .with_session_service(session_service)
+            .with_session_service(session_store)
             .with_hub_registry(registry.clone());
         if let Some(config) = options.with_streams {
             let (si, sl) = if options.fast_failing_stores {

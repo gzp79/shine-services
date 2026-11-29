@@ -1,5 +1,5 @@
 use crate::{
-    session::{serde_session_key, CurrentUserService, SessionKey, UserSessionError},
+    session::{serde_session_key, SessionKey, SessionStore, UserSessionError},
     web::{
         extracts::ClientFingerprint,
         responses::{ErrorResponse, ProblemConfig},
@@ -82,9 +82,9 @@ where
             .await
             .expect("Missing ProblemConfig extension");
         let Extension(session_service) = parts
-            .extract::<Extension<Arc<CurrentUserService>>>()
+            .extract::<Extension<Arc<SessionStore>>>()
             .await
-            .expect("Missing CurrentUserService extension");
+            .expect("Missing SessionStore extension");
         let fingerprint = parts
             .extract::<ClientFingerprint>()
             .await

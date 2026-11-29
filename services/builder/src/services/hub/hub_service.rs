@@ -27,7 +27,7 @@ use shine_core::tokio::TaskSupervisor;
 use shine_game::replica::StreamId;
 use shine_infra::{
     serde::{consts, duration},
-    session::{CurrentUserService, SessionKey},
+    session::{SessionKey, SessionStore},
     sync::{Admission, AdmissionError, AdmissionPermit, RateLimit},
 };
 use std::{sync::Arc, time::Duration};
@@ -101,7 +101,7 @@ pub struct HubServiceBuilder {
     gateway: HubGateway,
     control_receiver: mpsc::UnboundedReceiver<ControlMessage>,
 
-    session_service: Option<Arc<CurrentUserService>>,
+    session_service: Option<Arc<SessionStore>>,
     hub_registry: Option<RedisHubConnectionDb>,
     stream_registry: Option<StreamRegistry<RedisCommandInboxDb, PgCommandLogDb>>,
     supervisor: TaskSupervisor,
@@ -131,7 +131,7 @@ impl HubServiceBuilder {
     }
 
     #[must_use]
-    pub fn with_session_service(mut self, session_service: Arc<CurrentUserService>) -> Self {
+    pub fn with_session_service(mut self, session_service: Arc<SessionStore>) -> Self {
         self.session_service = Some(session_service);
         self
     }

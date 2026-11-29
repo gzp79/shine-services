@@ -1,7 +1,7 @@
 use crate::{
     db::redis::RedisPoolStatus,
     health::HealthService,
-    session::CurrentUserService,
+    session::SessionStore,
     telemetry::TelemetryService,
     web::{
         middlewares::{PoweredBy, SecurityHeaders},
@@ -166,7 +166,7 @@ pub trait WebApplication {
 
 #[derive(Clone)]
 pub struct CoreServices {
-    pub current_user_service: Arc<CurrentUserService>,
+    pub session_store: Arc<SessionStore>,
     /// Watches the background tasks that must live as long as the service. A task that ends before the
     /// shutdown stops the whole service gracefully, so the platform restarts it.
     pub task_supervisor: TaskSupervisor,
@@ -282,11 +282,11 @@ async fn create_web_app<A: WebApplication>(
     tracing::trace!("Creating in-flight service...");
     let in_flight_service = crate::health::InFlightService::new();
     tracing::trace!("Creating current user service...");
-    let current_user_service = Arc::new(CurrentUserService::from_config(&config.core().stage, config.service()).await?);
+    let session_store = Arc::new(SessionStore::from_config(&config.core().stage, config.service()).await?);
     let shutdown_handle = ShutdownHandle::default();
     let task_supervisor = TaskSupervisor::new();
     let core_services = CoreServices {
-        current_user_service: Arc::clone(&current_user_service),
+        session_store: Arc::clone(&session_store),
         task_supervisor: task_supervisor.clone(),
     };
 
@@ -309,7 +309,7 @@ async fn create_web_app<A: WebApplication>(
     health_service.add_provider(in_flight_service.clone());
     health_service.add_provider(RedisPoolStatus::with_name(
         "sessionRedis",
-        current_user_service.redis_pool().clone(),
+        session_store.redis_pool().clone(),
     ));
 
     tracing::trace!("Creating common routes...");
@@ -348,7 +348,7 @@ async fn create_web_app<A: WebApplication>(
     tracing::trace!("Creating app routes...");
     Ok((
         router
-            .layer(Extension(current_user_service))
+            .layer(Extension(session_store))
             .layer(Extension(config.clone()))
             .layer(problem_service.into_layer())
             .layer(in_flight_service.create_layer())

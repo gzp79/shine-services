@@ -76,14 +76,22 @@ export class SessionMint {
         };
 
         const keys = sessionRedisKeys(userId, sessionKeyHex);
-        const sentinel = {
+        const info = {
             createdAt: new Date().toISOString(),
-            fingerprint
+            fingerprint,
+            agent: input.userAgent ?? DEFAULT_USER_AGENT,
+            country: null,
+            region: null,
+            city: null
         };
 
         await this.withRedis(async (redis) => {
-            await redis.set(keys.sentinelKey, JSON.stringify(sentinel), { EX: this.sessionTtlSeconds });
-            await redis.set(keys.dataKey, JSON.stringify(userData), { EX: this.sessionTtlSeconds });
+            await redis.hSet(keys.userKey, {
+                [keys.infoField]: JSON.stringify(info),
+                [keys.userField]: JSON.stringify(userData),
+                [keys.expiresAtField]: String(Date.now() + this.sessionTtlSeconds * 1000)
+            });
+            await redis.expire(keys.userKey, this.sessionTtlSeconds);
         });
         this.createdSessions.add(this.sessionIdentity(userId, sessionKeyHex));
 
@@ -105,7 +113,7 @@ export class SessionMint {
         const keys = sessionRedisKeys(session.userId, session.sessionKeyHex);
 
         await this.withRedis(async (redis) => {
-            const rawData = await redis.get(keys.dataKey);
+            const rawData = await redis.hGet(keys.userKey, keys.userField);
             if (!rawData) {
                 throw new Error('Cannot update session user: session data not found in Redis');
             }
@@ -124,16 +132,17 @@ export class SessionMint {
                 roles: input.roles ?? data.roles
             };
 
-            await redis.set(keys.dataKey, JSON.stringify(nextData), { EX: this.sessionTtlSeconds });
+            await redis.hSet(keys.userKey, keys.userField, JSON.stringify(nextData));
 
             if (input.userAgent !== undefined) {
-                const rawSentinel = await redis.get(keys.sentinelKey);
-                if (!rawSentinel) {
-                    throw new Error('Cannot update session user: session sentinel not found in Redis');
+                const rawInfo = await redis.hGet(keys.userKey, keys.infoField);
+                if (!rawInfo) {
+                    throw new Error('Cannot update session user: session info not found in Redis');
                 }
-                const sentinel = JSON.parse(rawSentinel) as { createdAt: string; fingerprint: string };
-                sentinel.fingerprint = fingerprintFromUserAgent(input.userAgent);
-                await redis.set(keys.sentinelKey, JSON.stringify(sentinel), { EX: this.sessionTtlSeconds });
+                const info = JSON.parse(rawInfo) as { fingerprint: string; agent: string };
+                info.fingerprint = fingerprintFromUserAgent(input.userAgent);
+                info.agent = input.userAgent;
+                await redis.hSet(keys.userKey, keys.infoField, JSON.stringify(info));
             }
         });
 
@@ -156,7 +165,7 @@ export class SessionMint {
     public async deleteUser(session: MintedSession): Promise<void> {
         const keys = sessionRedisKeys(session.userId, session.sessionKeyHex);
         await this.withRedis(async (redis) => {
-            await redis.del([keys.sentinelKey, keys.dataKey]);
+            await redis.hDel(keys.userKey, [keys.infoField, keys.userField, keys.expiresAtField]);
         });
         this.createdSessions.delete(this.sessionIdentity(session.userId, session.sessionKeyHex));
     }
@@ -170,7 +179,7 @@ export class SessionMint {
             for (const session of sessions) {
                 const [userId, sessionKeyHex] = session.split(':');
                 const keys = sessionRedisKeys(userId, sessionKeyHex);
-                await redis.del([keys.sentinelKey, keys.dataKey]);
+                await redis.hDel(keys.userKey, [keys.infoField, keys.userField, keys.expiresAtField]);
             }
         });
         this.createdSessions.clear();
@@ -211,12 +220,19 @@ function fingerprintFromUserAgent(userAgent: string): string {
     return hash.toString('base64url');
 }
 
-function sessionRedisKeys(userId: string, sessionKeyHex: string): { sentinelKey: string; dataKey: string } {
+// One hash per user, `session:{<shard>}:<user>`, with three fields per session. The shard is the first
+// byte of the user id modulo 64 and must match the identity writer and the shared reader.
+function sessionRedisKeys(
+    userId: string,
+    sessionKeyHex: string
+): { userKey: string; infoField: string; userField: string; expiresAtField: string } {
     const userIdNoDash = userId.replace(/-/g, '');
+    const shard = (parseInt(userIdNoDash.slice(0, 2), 16) % 64).toString(16).padStart(2, '0');
     const keyHash = createHash('sha256').update(Buffer.from(sessionKeyHex, 'hex')).digest('hex');
-    const prefix = `session:${userIdNoDash}:${keyHash}`;
     return {
-        sentinelKey: `${prefix}:sentinel`,
-        dataKey: `${prefix}:data`
+        userKey: `session:{${shard}}:${userIdNoDash}`,
+        infoField: `${keyHash}:info`,
+        userField: `${keyHash}:user`,
+        expiresAtField: `${keyHash}:expires_at`
     };
 }
