@@ -6,7 +6,7 @@ use crate::{
         identity::{pg::PgIdentityDb, IdentityDb},
         session::{redis::RedisSessionDb, SessionDb},
     },
-    routes::auth::AuthSession,
+    routes::auth::{AuthSession, PageResultExt},
     services::UserService,
 };
 use shine_infra::web::extracts::{ClientFingerprint, SiteInfo};
@@ -56,10 +56,11 @@ where
         redirect_url: Option<&Url>,
         error_url: Option<&Url>,
     ) -> Result<AuthPage, AuthPage> {
-        let identity = match self.user_service.create_with_retry(None, None).await {
-            Ok(identity) => identity,
-            Err(err) => return Err(self.page_handler.error(auth_session, err, error_url)),
-        };
+        let identity = self.user_service.create_with_retry(None, None).await.or_page_with(
+            &self.page_handler,
+            &auth_session,
+            error_url,
+        )?;
         tracing::info!("Guest user {} registered", identity.id);
         tracing::trace!("New guest user created: {identity:#?}");
 

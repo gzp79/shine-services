@@ -51,16 +51,11 @@ pub async fn oauth2_auth(
         remember_me,
         linked_user,
         ..
-    } = match auth_session.external_login() {
-        Some(external_login) => external_login.clone(),
-        None => {
-            return Err(state.auth_page_handler().error(
-                auth_session,
-                ExternalLoginError::MissingExternalLoginCookie,
-                None,
-            ))
-        }
-    };
+    } = auth_session
+        .external_login()
+        .cloned()
+        .ok_or(ExternalLoginError::MissingExternalLoginCookie)
+        .or_page_with(&state.auth_page_handler(), &auth_session, None)?;
     let auth_session = auth_session.with_external_login(None);
 
     let req = AuthPageRequest::new(&state, auth_session);

@@ -6,7 +6,7 @@ use crate::{
         identity::{pg::PgIdentityDb, IdentityDb},
         session::{redis::RedisSessionDb, SessionDb},
     },
-    routes::auth::AuthSession,
+    routes::auth::{AuthSession, PageResultExt},
     services::{SessionService, TokenService},
 };
 use url::Url;
@@ -48,22 +48,19 @@ where
         terminate_all: bool,
         redirect_url: Option<&Url>,
         error_url: Option<&Url>,
-    ) -> AuthPage {
+    ) -> Result<AuthPage, AuthPage> {
         if let Some((user_id, session_key)) = auth_session.user_session().map(|u| (u.user_id, u.key)) {
             match terminate_all {
                 true => {
                     tracing::debug!("Removing all the (non-api-key) tokens for user {user_id}");
                     //remove all non-api-key tokens
-                    if let Err(err) = self
-                        .token_service
+                    self.token_service
                         .delete_all_by_user(
                             user_id,
                             &[TokenKind::Access, TokenKind::SingleAccess, TokenKind::EmailAccess],
                         )
                         .await
-                    {
-                        return self.page_handler.error(auth_session, err, error_url);
-                    }
+                        .or_page_with(&self.page_handler, &auth_session, error_url)?;
 
                     tracing::debug!("Removing all the session for user {user_id}");
                     if let Err(err) = self.session_service.remove_all(user_id).await {
@@ -74,9 +71,10 @@ where
                     tracing::debug!("Removing remember me token for user, if cookie is present {user_id}");
                     if let Some(token) = auth_session.access().map(|t| t.key.clone()) {
                         tracing::debug!("Removing token for user {user_id}");
-                        if let Err(err) = self.token_service.delete(TokenKind::Access, &token).await {
-                            return self.page_handler.error(auth_session, err, error_url);
-                        }
+                        self.token_service
+                            .delete(TokenKind::Access, &token)
+                            .await
+                            .or_page_with(&self.page_handler, &auth_session, error_url)?;
                     }
 
                     tracing::debug!("Removing session for user {user_id}");
@@ -89,7 +87,7 @@ where
         }
 
         let response_session = auth_session.cleared();
-        self.page_handler.redirect(response_session, redirect_url, None)
+        Ok(self.page_handler.redirect(response_session, redirect_url, None))
     }
 }
 

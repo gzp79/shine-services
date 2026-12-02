@@ -63,7 +63,7 @@ pub async fn token_login(
         create_access_token,
         auth_session,
         rotated_token,
-    } = match state
+    } = state
         .auth_handler()
         .authenticate_user(
             &state,
@@ -75,14 +75,11 @@ pub async fn token_login(
             &fingerprint,
         )
         .await
-    {
-        Ok(success) => success,
-        Err(failure) => {
-            return Err(state
+        .map_err(|failure| {
+            state
                 .auth_page_handler()
-                .error(failure.auth_session, failure.error, query.error_url.as_ref()));
-        }
-    };
+                .error(failure.auth_session, failure.error, query.error_url.as_ref())
+        })?;
 
     let issuance = match (create_access_token, rotated_token) {
         (false, _) => TokenIssuance::Skip,

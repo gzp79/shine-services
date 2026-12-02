@@ -6,7 +6,7 @@ use crate::{
         identity::{pg::PgIdentityDb, IdentityDb},
         session::{redis::RedisSessionDb, SessionDb},
     },
-    routes::auth::{AuthSession, TokenCookie},
+    routes::auth::{AuthSession, PageResultExt, TokenCookie},
     services::TokenService,
     settings::IdentitySettings,
 };
@@ -82,7 +82,7 @@ where
                     None
                 };
                 tracing::debug!("Creating access token for identity: {}", identity.id);
-                let (token, token_info) = match self
+                let (token, token_info) = self
                     .token_service
                     .create_with_retry(
                         identity.id,
@@ -93,10 +93,7 @@ where
                         site_info,
                     )
                     .await
-                {
-                    Ok(result) => result,
-                    Err(err) => return Err(self.page_handler.error(auth_session, err, error_url)),
-                };
+                    .or_page_with(&self.page_handler, &auth_session, error_url)?;
                 auth_session
                     .with_access(Some(TokenCookie {
                         user_id: identity.id,
@@ -109,21 +106,18 @@ where
         };
 
         let auth_session = {
-            let user_session = match self
+            let Some(user_session) = self
                 .user_session_handler
                 .create_user_session(&identity, fingerprint, site_info)
                 .await
-            {
-                Ok(Some(session)) => session,
-                Ok(None) => {
-                    tracing::warn!("User {} has been deleted during login", identity.id);
-                    return Err(self.page_handler.error(
-                        auth_session.with_access(None),
-                        IdentityError::UserDeleted,
-                        error_url,
-                    ));
-                }
-                Err(err) => return Err(self.page_handler.error(auth_session, err, error_url)),
+                .or_page_with(&self.page_handler, &auth_session, error_url)?
+            else {
+                tracing::warn!("User {} has been deleted during login", identity.id);
+                return Err(self.page_handler.error(
+                    auth_session.with_access(None),
+                    IdentityError::UserDeleted,
+                    error_url,
+                ));
             };
             auth_session.with_session(Some(user_session))
         };

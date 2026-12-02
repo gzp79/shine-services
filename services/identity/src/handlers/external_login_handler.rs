@@ -7,7 +7,7 @@ use crate::{
         identity::{pg::PgIdentityDb, IdentityDb},
         session::{redis::RedisSessionDb, SessionDb},
     },
-    routes::auth::{AuthError, AuthSession},
+    routes::auth::{AuthError, AuthSession, PageResultExt},
     services::{CreateUserError, LinkService, UserService},
 };
 use shine_infra::web::extracts::{ClientFingerprint, SiteInfo};
@@ -63,15 +63,14 @@ where
         assert!(auth_session.user_session().is_some());
 
         let user = auth_session.user_session().unwrap();
-        match self.link_service.add_external_link(user.user_id, external_user).await {
-            Ok(()) => {}
-            Err(IdentityError::ExternalIdConflict) => {
-                return Err(self
-                    .page_handler
-                    .error(auth_session, AuthError::ProviderAlreadyUsed, error_url))
-            }
-            Err(err) => return Err(self.page_handler.error(auth_session, err, error_url)),
-        };
+        self.link_service
+            .add_external_link(user.user_id, external_user)
+            .await
+            .map_err(|err| match err {
+                IdentityError::ExternalIdConflict => AuthError::ProviderAlreadyUsed,
+                err => err.into(),
+            })
+            .or_page_with(&self.page_handler, &auth_session, error_url)?;
 
         tracing::info!("User {} linked to provider {}", user.user_id, external_user.provider);
         tracing::trace!(
@@ -105,34 +104,31 @@ where
         assert!(auth_session.access().is_none());
 
         tracing::debug!("Checking if this is a login or registration...");
-        let identity = match self
+        let existing = self
             .link_service
             .find_by_external_link(external_user.provider.as_str(), external_user.provider_id.as_str())
             .await
-        {
+            .or_page_with(&self.page_handler, &auth_session, error_url)?;
+        let identity = match existing {
             // Found an existing (linked) account
-            Ok(Some(identity)) => {
+            Some(identity) => {
                 tracing::info!("User {} logged in via {}", identity.id, external_user.provider);
                 identity
             }
             // Create a new (linked) user
-            Ok(None) => match self
-                .user_service
-                .create_linked_user(external_user.name.as_deref(), external_user)
-                .await
-            {
-                Ok(identity) => {
-                    tracing::info!("User {} registered via {}", identity.id, external_user.provider);
-                    identity
-                }
-                Err(CreateUserError::IdentityError(IdentityError::EmailConflict)) => {
-                    return Err(self
-                        .page_handler
-                        .error(auth_session, AuthError::EmailAlreadyUsed, error_url))
-                }
-                Err(err) => return Err(self.page_handler.error(auth_session, err, error_url)),
-            },
-            Err(err) => return Err(self.page_handler.error(auth_session, err, error_url)),
+            None => {
+                let identity = self
+                    .user_service
+                    .create_linked_user(external_user.name.as_deref(), external_user)
+                    .await
+                    .map_err(|err| match err {
+                        CreateUserError::IdentityError(IdentityError::EmailConflict) => AuthError::EmailAlreadyUsed,
+                        err => err.into(),
+                    })
+                    .or_page_with(&self.page_handler, &auth_session, error_url)?;
+                tracing::info!("User {} registered via {}", identity.id, external_user.provider);
+                identity
+            }
         };
 
         let issuance = if create_token {

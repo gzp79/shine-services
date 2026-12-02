@@ -1,6 +1,6 @@
 use crate::{
     app_state::AppState,
-    handlers::AuthPage,
+    handlers::{AuthPage, AuthPageHandler},
     routes::auth::{AuthError, AuthSession},
     services::CsrfPurpose,
 };
@@ -179,10 +179,20 @@ impl<'a> AuthPageRequest<'a> {
     }
 }
 
-/// Turns the error of a `Result` into the error page of the request, to be used with `?`.
+/// Turns the error of a `Result` into an error page, to be used with `?`.
 pub trait PageResultExt<T> {
+    /// The error page of the request.
     #[allow(clippy::result_large_err)]
     fn or_page(self, req: &AuthPageRequest, error_url: Option<&Url>) -> Result<T, AuthPage>;
+
+    /// The error page of a handler: the session is cloned for the page and stays usable on the success path.
+    #[allow(clippy::result_large_err)]
+    fn or_page_with(
+        self,
+        page_handler: &AuthPageHandler,
+        auth_session: &AuthSession,
+        error_url: Option<&Url>,
+    ) -> Result<T, AuthPage>;
 }
 
 impl<T, E> PageResultExt<T> for Result<T, E>
@@ -191,5 +201,14 @@ where
 {
     fn or_page(self, req: &AuthPageRequest, error_url: Option<&Url>) -> Result<T, AuthPage> {
         self.map_err(|err| req.error_page(err, error_url))
+    }
+
+    fn or_page_with(
+        self,
+        page_handler: &AuthPageHandler,
+        auth_session: &AuthSession,
+        error_url: Option<&Url>,
+    ) -> Result<T, AuthPage> {
+        self.map_err(|err| page_handler.error(auth_session.clone(), err, error_url))
     }
 }

@@ -1,7 +1,7 @@
 use crate::{
     app_state::AppState,
     handlers::AuthPage,
-    routes::auth::{AuthError, AuthPageRequest, AuthSession},
+    routes::auth::{AuthError, AuthPageRequest, AuthSession, PageResultExt},
     services::CsrfPurpose,
 };
 use axum::{extract::State, http::HeaderMap};
@@ -53,16 +53,18 @@ pub async fn delete_user(
 
     let user = req.require_login(form.error_url.as_ref())?;
     req.validate_csrf(CsrfPurpose::DeleteUser, &form.csrf_token, form.error_url.as_ref())?;
-    if form.confirmation.as_deref() != Some(user.name.as_str()) {
-        return Err(req.error_page(AuthError::MissingConfirmation, form.error_url.as_ref()));
-    }
+    form.confirmation
+        .as_deref()
+        .filter(|confirmation| *confirmation == user.name)
+        .ok_or(AuthError::MissingConfirmation)
+        .or_page(&req, form.error_url.as_ref())?;
 
-    Ok(state
+    state
         .delete_user_handler()
         .delete_user(
             req.into_auth_session(),
             form.redirect_url.as_ref(),
             form.error_url.as_ref(),
         )
-        .await)
+        .await
 }

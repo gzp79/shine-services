@@ -6,7 +6,7 @@ use crate::{
         identity::{pg::PgIdentityDb, IdentityDb},
         session::{redis::RedisSessionDb, SessionDb},
     },
-    routes::auth::{AuthError, AuthSession},
+    routes::auth::{AuthError, AuthSession, PageResultExt},
     services::{SessionService, UserService},
 };
 use chrono::{DateTime, Utc};
@@ -53,30 +53,26 @@ where
         auth_session: AuthSession,
         redirect_url: Option<&Url>,
         error_url: Option<&Url>,
-    ) -> AuthPage {
-        let (user_id, session_key) = match auth_session.user_session().map(|u| (u.user_id, u.key)) {
-            Some(user) => user,
-            None => {
-                return self
-                    .page_handler
-                    .error(auth_session, AuthError::LoginRequired, error_url)
-            }
-        };
+    ) -> Result<AuthPage, AuthPage> {
+        // the route has checked the login, the CSRF token and the confirmation of the user
+        let (user_id, session_key) = auth_session
+            .user_session()
+            .map(|u| (u.user_id, u.key))
+            .ok_or(AuthError::LoginRequired)
+            .or_page_with(&self.page_handler, &auth_session, error_url)?;
 
         // validate session as this is a very risky operation
-        match self.session_service.find(user_id, &session_key).await {
-            Ok(None) => {
-                return self
-                    .page_handler
-                    .error(auth_session, AuthError::SessionExpired, error_url)
-            }
-            Err(err) => return self.page_handler.error(auth_session, err, error_url),
-            Ok(Some(_)) => {}
-        };
+        self.session_service
+            .find(user_id, &session_key)
+            .await
+            .or_page_with(&self.page_handler, &auth_session, error_url)?
+            .ok_or(AuthError::SessionExpired)
+            .or_page_with(&self.page_handler, &auth_session, error_url)?;
 
-        if let Err(err) = self.user_service.delete(user_id).await {
-            return self.page_handler.error(auth_session, err, error_url);
-        }
+        self.user_service
+            .delete(user_id)
+            .await
+            .or_page_with(&self.page_handler, &auth_session, error_url)?;
         tracing::info!("User {user_id} deleted");
 
         // End of validations, from this point
@@ -88,7 +84,7 @@ where
             tracing::warn!("Failed to clear all sessions for user {user_id}: {err:?}");
         }
 
-        self.page_handler.redirect(response_session, redirect_url, None)
+        Ok(self.page_handler.redirect(response_session, redirect_url, None))
     }
 
     #[tracing::instrument(level = "debug", skip_all)]

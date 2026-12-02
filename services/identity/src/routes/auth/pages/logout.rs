@@ -47,7 +47,7 @@ pub async fn logout(
         query.error_url.as_ref(),
     )?;
 
-    Ok(state
+    state
         .logout_handler()
         .logout(
             req.into_auth_session(),
@@ -55,5 +55,5 @@ pub async fn logout(
             query.redirect_url.as_ref(),
             query.error_url.as_ref(),
         )
-        .await)
+        .await
 }
