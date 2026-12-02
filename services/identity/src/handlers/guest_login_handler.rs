@@ -1,12 +1,13 @@
-use super::credential_handler::{CredentialHandler, TokenIssuance};
 use crate::{
     app_state::AppState,
-    handlers::{AuthPage, AuthPageHandler},
+    handlers::{
+        credential_handler::{CredentialHandler, TokenIssuance},
+        AuthPage, AuthPageRenderer, AuthSession, PageResultExt,
+    },
     repositories::{
         identity::{pg::PgIdentityDb, IdentityDb},
         session::{redis::RedisSessionDb, SessionDb},
     },
-    routes::auth::{AuthSession, PageResultExt},
     services::UserService,
 };
 use shine_infra::web::extracts::{ClientFingerprint, SiteInfo};
@@ -20,7 +21,7 @@ where
     IDB: IdentityDb,
     SDB: SessionDb,
 {
-    page_handler: AuthPageHandler<'a>,
+    page_renderer: AuthPageRenderer<'a>,
     credential_handler: CredentialHandler<'a, IDB, SDB>,
     user_service: &'a UserService<IDB>,
 }
@@ -31,12 +32,12 @@ where
     SDB: SessionDb,
 {
     pub fn new(
-        page_handler: AuthPageHandler<'a>,
+        page_renderer: AuthPageRenderer<'a>,
         credential_handler: CredentialHandler<'a, IDB, SDB>,
         user_service: &'a UserService<IDB>,
     ) -> Self {
         Self {
-            page_handler,
+            page_renderer,
             credential_handler,
             user_service,
         }
@@ -57,7 +58,7 @@ where
         error_url: Option<&Url>,
     ) -> Result<AuthPage, AuthPage> {
         let identity = self.user_service.create_with_retry(None, None).await.or_page_with(
-            &self.page_handler,
+            &self.page_renderer,
             &auth_session,
             error_url,
         )?;
@@ -80,6 +81,10 @@ where
 
 impl AppState {
     pub fn guest_login_handler(&self) -> GuestLoginHandler<'_, PgIdentityDb, RedisSessionDb> {
-        GuestLoginHandler::new(self.auth_page_handler(), self.credential_handler(), self.user_service())
+        GuestLoginHandler::new(
+            self.auth_page_renderer(),
+            self.credential_handler(),
+            self.user_service(),
+        )
     }
 }

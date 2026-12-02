@@ -1,12 +1,11 @@
 use crate::{
     app_state::AppState,
-    handlers::{AuthPage, AuthPageHandler, UserSessionHandler},
+    handlers::{AuthPage, AuthPageRenderer, AuthSession, PageResultExt, TokenCookie, UserSessionHandler},
     models::{Identity, IdentityError, TokenKind},
     repositories::{
         identity::{pg::PgIdentityDb, IdentityDb},
         session::{redis::RedisSessionDb, SessionDb},
     },
-    routes::auth::{AuthSession, PageResultExt, TokenCookie},
     services::TokenService,
     settings::IdentitySettings,
 };
@@ -31,7 +30,7 @@ where
     IDB: IdentityDb,
     SDB: SessionDb,
 {
-    page_handler: AuthPageHandler<'a>,
+    page_renderer: AuthPageRenderer<'a>,
     user_session_handler: UserSessionHandler<'a, IDB, SDB>,
     settings: &'a IdentitySettings,
     token_service: &'a TokenService<IDB>,
@@ -43,13 +42,13 @@ where
     SDB: SessionDb,
 {
     pub fn new(
-        page_handler: AuthPageHandler<'a>,
+        page_renderer: AuthPageRenderer<'a>,
         user_session_handler: UserSessionHandler<'a, IDB, SDB>,
         settings: &'a IdentitySettings,
         token_service: &'a TokenService<IDB>,
     ) -> Self {
         Self {
-            page_handler,
+            page_renderer,
             user_session_handler,
             settings,
             token_service,
@@ -93,7 +92,7 @@ where
                         site_info,
                     )
                     .await
-                    .or_page_with(&self.page_handler, &auth_session, error_url)?;
+                    .or_page_with(&self.page_renderer, &auth_session, error_url)?;
                 auth_session
                     .with_access(Some(TokenCookie {
                         user_id: identity.id,
@@ -110,10 +109,10 @@ where
                 .user_session_handler
                 .create_user_session(&identity, fingerprint, site_info)
                 .await
-                .or_page_with(&self.page_handler, &auth_session, error_url)?
+                .or_page_with(&self.page_renderer, &auth_session, error_url)?
             else {
                 tracing::warn!("User {} has been deleted during login", identity.id);
-                return Err(self.page_handler.error(
+                return Err(self.page_renderer.error(
                     auth_session.with_access(None),
                     IdentityError::UserDeleted,
                     error_url,
@@ -123,14 +122,14 @@ where
         };
 
         tracing::info!("Credentials established for: {}", identity.id);
-        Ok(self.page_handler.redirect(auth_session, redirect_url, None))
+        Ok(self.page_renderer.redirect(auth_session, redirect_url))
     }
 }
 
 impl AppState {
     pub fn credential_handler(&self) -> CredentialHandler<'_, PgIdentityDb, RedisSessionDb> {
         CredentialHandler::new(
-            self.auth_page_handler(),
+            self.auth_page_renderer(),
             self.user_session_handler(),
             self.settings(),
             self.token_service(),

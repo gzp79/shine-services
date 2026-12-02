@@ -1,14 +1,15 @@
-use super::credential_handler::{CredentialHandler, TokenIssuance};
 use crate::{
     app_state::AppState,
-    handlers::{AuthPage, AuthPageHandler},
-    models::{ExternalUserInfo, IdentityError},
+    handlers::{
+        credential_handler::{CredentialHandler, TokenIssuance},
+        AuthPage, AuthPageRenderer, AuthSession, PageResultExt,
+    },
+    models::{AuthError, CreateUserError, ExternalUserInfo, IdentityError},
     repositories::{
         identity::{pg::PgIdentityDb, IdentityDb},
         session::{redis::RedisSessionDb, SessionDb},
     },
-    routes::auth::{AuthError, AuthSession, PageResultExt},
-    services::{CreateUserError, LinkService, UserService},
+    services::{LinkService, UserService},
 };
 use shine_infra::web::extracts::{ClientFingerprint, SiteInfo};
 use url::Url;
@@ -21,7 +22,7 @@ where
     IDB: IdentityDb,
     SDB: SessionDb,
 {
-    page_handler: AuthPageHandler<'a>,
+    page_renderer: AuthPageRenderer<'a>,
     credential_handler: CredentialHandler<'a, IDB, SDB>,
     user_service: &'a UserService<IDB>,
     link_service: &'a LinkService<IDB>,
@@ -34,13 +35,13 @@ where
 {
     /// Create a new external login handler
     pub fn new(
-        page_handler: AuthPageHandler<'a>,
+        page_renderer: AuthPageRenderer<'a>,
         credential_handler: CredentialHandler<'a, IDB, SDB>,
         user_service: &'a UserService<IDB>,
         link_service: &'a LinkService<IDB>,
     ) -> Self {
         Self {
-            page_handler,
+            page_renderer,
             credential_handler,
             user_service,
             link_service,
@@ -70,7 +71,7 @@ where
                 IdentityError::ExternalIdConflict => AuthError::ProviderAlreadyUsed,
                 err => err.into(),
             })
-            .or_page_with(&self.page_handler, &auth_session, error_url)?;
+            .or_page_with(&self.page_renderer, &auth_session, error_url)?;
 
         tracing::info!("User {} linked to provider {}", user.user_id, external_user.provider);
         tracing::trace!(
@@ -81,7 +82,7 @@ where
         );
         let response_session = auth_session.with_external_login(None);
         assert!(response_session.user_session().is_some());
-        Ok(self.page_handler.redirect(response_session, redirect_url, None))
+        Ok(self.page_renderer.redirect(response_session, redirect_url))
     }
 
     /// Complete external login flow
@@ -108,7 +109,7 @@ where
             .link_service
             .find_by_external_link(external_user.provider.as_str(), external_user.provider_id.as_str())
             .await
-            .or_page_with(&self.page_handler, &auth_session, error_url)?;
+            .or_page_with(&self.page_renderer, &auth_session, error_url)?;
         let identity = match existing {
             // Found an existing (linked) account
             Some(identity) => {
@@ -125,7 +126,7 @@ where
                         CreateUserError::IdentityError(IdentityError::EmailConflict) => AuthError::EmailAlreadyUsed,
                         err => err.into(),
                     })
-                    .or_page_with(&self.page_handler, &auth_session, error_url)?;
+                    .or_page_with(&self.page_renderer, &auth_session, error_url)?;
                 tracing::info!("User {} registered via {}", identity.id, external_user.provider);
                 identity
             }
@@ -153,7 +154,7 @@ where
 impl AppState {
     pub fn external_login_handler(&self) -> ExternalLoginHandler<'_, PgIdentityDb, RedisSessionDb> {
         ExternalLoginHandler::new(
-            self.auth_page_handler(),
+            self.auth_page_renderer(),
             self.credential_handler(),
             self.user_service(),
             self.link_service(),

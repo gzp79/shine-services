@@ -10,6 +10,6 @@ pub use self::{
     link_service::LinkService,
     role_service::RoleService,
     session_service::SessionService,
-    token_service::{TokenError, TokenService},
-    user_service::{CreateUserError, UserService},
+    token_service::TokenService,
+    user_service::UserService,
 };

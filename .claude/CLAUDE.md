@@ -40,9 +40,9 @@ Running services and tests: invoke the `/local-development` skill first.
 ### Validation with Early Returns
 **Goal**: Fail fast and show meaningful errors without nested logic
 - **Why**: Security checks shouldn't be bypassed; users need clear error messages
-- **Pattern**: Validation methods return `Option<AuthPage>` (`None` = continue, `Some` = error)
-- **Usage**: `if let Some(err) = req.validate_query(query) { return Ok(err) }`
-- **Apply to**: Any flow with multiple preconditions (auth pages, API endpoints)
+- **Pattern**: Validation gates return `Result<(), R>` or `Result<T, R>` where `R` is the response to show; the caller propagates it with `?`
+- **Usage**: `let query = req.validate_query(query)?;` and, for a fallible call, a small extension trait on `Result` that converts the error into the response (`risky_call().await.or_page(&req)?`)
+- **Apply to**: Any flow with multiple preconditions (pages, API endpoints)
 
 ### Email as Universal Login Credential
 **Goal**: Users can log in with email regardless of signup method (email, OAuth2, OIDC)
@@ -109,7 +109,7 @@ Default any such file to `temp/`. Do not write scratch into `docs/`, source dirs
 **Goal**: Use Rust's type system to encode "continue vs error" and "success vs failure" in function signatures
 - **Why**: Compiler enforces error handling; impossible to forget checks; intent is clear from signature
 - **Patterns**:
-  - `Option<AuthPage>`: Validation gates - `None` means "precondition passed, continue", `Some(page)` means "show error, stop"
-  - `Result<T, AuthPage>`: Extraction with fallback - `Ok(value)` means "got data, continue", `Err(page)` means "show error, stop"
+  - `Result<(), R>`: Validation gates - `Ok` means "precondition passed, continue", `Err(response)` means "show error, stop"
+  - `Result<T, R>`: Extraction with fallback - `Ok(value)` means "got data, continue", `Err(response)` means "show error, stop"
   - `&self` vs consuming `self`: Read-only vs state transition - consuming prevents reuse after state change
-- **Benefit**: Validation chains are readable and safe: `if let Some(err) = validate_x() { return Ok(err) }`
+- **Benefit**: Validation chains are readable and safe: `req.validate_x()?;`

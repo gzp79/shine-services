@@ -1,10 +1,8 @@
 use crate::{
     app_state::AppState,
-    handlers::AuthPage,
-    routes::auth::{
-        AuthPageRequest, AuthSession, ExternalLoginCookie, ExternalLoginError, OIDCClient, OIDCUserInfoExtractor,
-        PageResultExt,
-    },
+    handlers::{AuthPage, AuthSession, ExternalLoginCookie, PageResultExt},
+    models::ExternalLoginError,
+    routes::auth::{AuthPageRequest, OIDCClient, OIDCUserInfoExtractor},
 };
 use axum::{extract::State, Extension};
 use oauth2::{AuthorizationCode, PkceCodeVerifier};
@@ -57,7 +55,7 @@ pub async fn oidc_auth(
         .external_login()
         .cloned()
         .ok_or(ExternalLoginError::MissingExternalLoginCookie)
-        .or_page_with(&state.auth_page_handler(), &auth_session, None)?;
+        .or_page_with(&state.auth_page_renderer(), &auth_session, None)?;
     let auth_session = auth_session.with_external_login(None);
 
     let req = AuthPageRequest::new(&state, auth_session);

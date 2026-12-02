@@ -1,34 +1,14 @@
 use crate::{
     models::{
         events::identity::{IdentityTopic, UserEvent, UserLinkEvent},
-        ExternalUserInfo, Identity, IdentityError,
+        CreateUserError, ExternalUserInfo, Identity, IdentityError,
     },
     repositories::identity::{ExternalLinks, IdSequences, Identities, IdentityDb, IdentitySearch, SearchIdentityQuery},
 };
 use chrono::{DateTime, Utc};
-use shine_infra::{crypto::IdEncoder, email::Email, sync::TopicBus, web::responses::Problem};
+use shine_infra::{crypto::IdEncoder, email::Email, sync::TopicBus};
 use std::sync::Arc;
-use thiserror::Error as ThisError;
 use uuid::Uuid;
-
-#[derive(Debug, ThisError)]
-pub enum CreateUserError {
-    #[error("Retry limit reached for user creation")]
-    RetryLimitReached,
-    #[error(transparent)]
-    IdentityError(#[from] IdentityError),
-}
-
-impl From<CreateUserError> for Problem {
-    fn from(err: CreateUserError) -> Self {
-        match err {
-            CreateUserError::IdentityError(err) => err.into(),
-            CreateUserError::RetryLimitReached => Problem::internal_error()
-                .with_detail(err.to_string())
-                .with_sensitive_dbg(err),
-        }
-    }
-}
 
 pub struct UserService<DB: IdentityDb> {
     db: DB,

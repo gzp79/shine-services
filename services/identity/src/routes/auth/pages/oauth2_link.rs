@@ -1,7 +1,7 @@
 use crate::{
     app_state::AppState,
-    handlers::AuthPage,
-    routes::auth::{AuthPageRequest, AuthSession, ExternalLoginCookie, OAuth2Client},
+    handlers::{AuthPage, AuthSession, ExternalLoginCookie},
+    routes::auth::{AuthPageRequest, OAuth2Client},
 };
 use axum::{extract::State, Extension};
 use oauth2::{CsrfToken, PkceCodeChallenge};
@@ -76,6 +76,6 @@ pub async fn oauth2_link(
 
     assert!(response_session.user_session().is_some());
     Ok(state
-        .auth_page_handler()
-        .redirect(response_session, Some(&authorize_url), None))
+        .auth_page_renderer()
+        .redirect(response_session, Some(&authorize_url)))
 }

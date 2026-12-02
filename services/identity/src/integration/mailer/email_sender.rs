@@ -1,4 +1,4 @@
-use crate::integration::mailer::EmailSenderError;
+use crate::models::EmailSenderError;
 use std::future::Future;
 
 pub enum EmailContent {

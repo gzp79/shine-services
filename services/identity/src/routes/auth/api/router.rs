@@ -1,5 +1,7 @@
-use super::{csrf, external_links, external_providers, sessions, tokens, user_email_confirm, user_info};
-use crate::app_state::AppState;
+use crate::{
+    app_state::AppState,
+    routes::auth::api::{csrf, external_links, external_providers, sessions, tokens, user_email_confirm, user_info},
+};
 use utoipa_axum::{router::OpenApiRouter, routes};
 
 pub fn api_routes() -> OpenApiRouter<AppState> {

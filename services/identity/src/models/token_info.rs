@@ -1,8 +1,7 @@
+use crate::models::TokenKind;
 use chrono::{DateTime, Utc};
 use shine_infra::{email::Email, web::extracts::ClientFingerprint};
 use uuid::Uuid;
-
-use super::TokenKind;
 
 #[derive(Debug)]
 pub struct TokenInfo {

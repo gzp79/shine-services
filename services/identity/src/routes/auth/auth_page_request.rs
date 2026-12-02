@@ -1,7 +1,7 @@
 use crate::{
     app_state::AppState,
-    handlers::{AuthPage, AuthPageHandler},
-    routes::auth::{AuthError, AuthSession},
+    handlers::{AuthPage, AuthSession, PageErrors},
+    models::AuthError,
     services::CsrfPurpose,
 };
 use axum::http::{header, HeaderMap};
@@ -164,9 +164,7 @@ impl<'a> AuthPageRequest<'a> {
 
     /// The page that redirects the client to the target URL (or the home page) with the session of the request.
     pub fn into_redirect_page(self, target_url: Option<&Url>) -> AuthPage {
-        self.state
-            .auth_page_handler()
-            .redirect(self.auth_session, target_url, None)
+        self.state.auth_page_renderer().redirect(self.auth_session, target_url)
     }
 
     pub fn error_page<E>(&self, error: E, error_url: Option<&Url>) -> AuthPage
@@ -174,41 +172,16 @@ impl<'a> AuthPageRequest<'a> {
         E: Into<AuthError>,
     {
         self.state
-            .auth_page_handler()
+            .auth_page_renderer()
             .error(self.auth_session.clone(), error, error_url)
     }
 }
 
-/// Turns the error of a `Result` into an error page, to be used with `?`.
-pub trait PageResultExt<T> {
-    /// The error page of the request.
-    #[allow(clippy::result_large_err)]
-    fn or_page(self, req: &AuthPageRequest, error_url: Option<&Url>) -> Result<T, AuthPage>;
-
-    /// The error page of a handler: the session is cloned for the page and stays usable on the success path.
-    #[allow(clippy::result_large_err)]
-    fn or_page_with(
-        self,
-        page_handler: &AuthPageHandler,
-        auth_session: &AuthSession,
-        error_url: Option<&Url>,
-    ) -> Result<T, AuthPage>;
-}
-
-impl<T, E> PageResultExt<T> for Result<T, E>
-where
-    E: Into<AuthError>,
-{
-    fn or_page(self, req: &AuthPageRequest, error_url: Option<&Url>) -> Result<T, AuthPage> {
-        self.map_err(|err| req.error_page(err, error_url))
-    }
-
-    fn or_page_with(
-        self,
-        page_handler: &AuthPageHandler,
-        auth_session: &AuthSession,
-        error_url: Option<&Url>,
-    ) -> Result<T, AuthPage> {
-        self.map_err(|err| page_handler.error(auth_session.clone(), err, error_url))
+impl PageErrors for AuthPageRequest<'_> {
+    fn error_page<E>(&self, error: E, error_url: Option<&Url>) -> AuthPage
+    where
+        E: Into<AuthError>,
+    {
+        AuthPageRequest::error_page(self, error, error_url)
     }
 }

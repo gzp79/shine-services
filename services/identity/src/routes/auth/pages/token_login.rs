@@ -1,7 +1,7 @@
 use crate::{
     app_state::AppState,
-    handlers::{AuthPage, AuthenticationSuccess, TokenIssuance},
-    routes::auth::{AuthPageRequest, AuthSession},
+    handlers::{AuthPage, AuthSession, AuthenticationSuccess, TokenIssuance},
+    routes::auth::AuthPageRequest,
 };
 use axum::extract::State;
 use axum_extra::{
@@ -77,7 +77,7 @@ pub async fn token_login(
         .await
         .map_err(|failure| {
             state
-                .auth_page_handler()
+                .auth_page_renderer()
                 .error(failure.auth_session, failure.error, query.error_url.as_ref())
         })?;
 

@@ -1,5 +1,4 @@
-use super::user_info::CurrentUserInfo;
-use crate::app_state::AppState;
+use crate::{app_state::AppState, routes::auth::api::user_info::CurrentUserInfo};
 use axum::{extract::State, Extension, Json};
 use chrono::{DateTime, Utc};
 use serde::Serialize;

@@ -1,12 +1,11 @@
 use crate::{
     app_state::AppState,
-    handlers::{AuthPage, AuthPageHandler},
-    models::IdentityError,
+    handlers::{AuthPage, AuthPageRenderer, AuthSession, PageResultExt},
+    models::{AuthError, IdentityError},
     repositories::{
         identity::{pg::PgIdentityDb, IdentityDb},
         session::{redis::RedisSessionDb, SessionDb},
     },
-    routes::auth::{AuthError, AuthSession, PageResultExt},
     services::{SessionService, UserService},
 };
 use chrono::{DateTime, Utc};
@@ -25,7 +24,7 @@ where
     IDB: IdentityDb,
     SDB: SessionDb,
 {
-    page_handler: AuthPageHandler<'a>,
+    page_renderer: AuthPageRenderer<'a>,
     user_service: &'a UserService<IDB>,
     session_service: &'a SessionService<SDB>,
 }
@@ -36,12 +35,12 @@ where
     SDB: SessionDb,
 {
     pub fn new(
-        page_handler: AuthPageHandler<'a>,
+        page_renderer: AuthPageRenderer<'a>,
         user_service: &'a UserService<IDB>,
         session_service: &'a SessionService<SDB>,
     ) -> Self {
         Self {
-            page_handler,
+            page_renderer,
             user_service,
             session_service,
         }
@@ -59,20 +58,20 @@ where
             .user_session()
             .map(|u| (u.user_id, u.key))
             .ok_or(AuthError::LoginRequired)
-            .or_page_with(&self.page_handler, &auth_session, error_url)?;
+            .or_page_with(&self.page_renderer, &auth_session, error_url)?;
 
         // validate session as this is a very risky operation
         self.session_service
             .find(user_id, &session_key)
             .await
-            .or_page_with(&self.page_handler, &auth_session, error_url)?
+            .or_page_with(&self.page_renderer, &auth_session, error_url)?
             .ok_or(AuthError::SessionExpired)
-            .or_page_with(&self.page_handler, &auth_session, error_url)?;
+            .or_page_with(&self.page_renderer, &auth_session, error_url)?;
 
         self.user_service
             .delete(user_id)
             .await
-            .or_page_with(&self.page_handler, &auth_session, error_url)?;
+            .or_page_with(&self.page_renderer, &auth_session, error_url)?;
         tracing::info!("User {user_id} deleted");
 
         // End of validations, from this point
@@ -84,7 +83,7 @@ where
             tracing::warn!("Failed to clear all sessions for user {user_id}: {err:?}");
         }
 
-        Ok(self.page_handler.redirect(response_session, redirect_url, None))
+        Ok(self.page_renderer.redirect(response_session, redirect_url))
     }
 
     #[tracing::instrument(level = "debug", skip_all)]
@@ -108,6 +107,6 @@ where
 
 impl AppState {
     pub fn delete_user_handler(&self) -> DeleteUserHandler<'_, PgIdentityDb, RedisSessionDb> {
-        DeleteUserHandler::new(self.auth_page_handler(), self.user_service(), self.session_service())
+        DeleteUserHandler::new(self.auth_page_renderer(), self.user_service(), self.session_service())
     }
 }

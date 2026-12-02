@@ -1,8 +1,7 @@
+use crate::app_state::AppState;
 use axum::{extract::State, Json};
 use serde::Serialize;
 use utoipa::ToSchema;
-
-use crate::app_state::AppState;
 
 #[derive(Serialize, ToSchema)]
 #[serde(rename_all = "camelCase")]

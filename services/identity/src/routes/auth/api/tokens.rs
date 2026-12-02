@@ -1,6 +1,6 @@
 use crate::{
     app_state::AppState,
-    models::{TokenInfo, TokenKind},
+    models::{TokenError, TokenInfo, TokenKind},
 };
 use axum::{extract::State, Extension, Json};
 use chrono::{DateTime, Duration, Utc};
@@ -150,7 +150,7 @@ pub async fn create_token(
         )
         .await
         .map_err(|err| match err {
-            crate::services::TokenError::IdentityError(identity_err) => identity_err.into_response(&problem_config),
+            TokenError::IdentityError(identity_err) => identity_err.into_response(&problem_config),
             err => Problem::internal_error()
                 .with_detail(err.to_string())
                 .with_sensitive_dbg(err)

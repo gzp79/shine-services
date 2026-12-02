@@ -1,9 +1,4 @@
-use crate::{
-    handlers::EmailAuthError,
-    integration::CaptchaError,
-    models::{IdentityError, SessionError},
-    services::{CreateUserError, TokenError},
-};
+use crate::models::{CaptchaError, CreateUserError, EmailAuthError, IdentityError, SessionError, TokenError};
 use reqwest::StatusCode;
 use serde_json::json;
 use shine_infra::web::{extracts::InputError, responses::Problem};

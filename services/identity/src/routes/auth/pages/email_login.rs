@@ -1,7 +1,7 @@
 use crate::{
     app_state::AppState,
-    handlers::AuthPage,
-    routes::auth::{AuthPageRequest, AuthSession, PageResultExt},
+    handlers::{AuthPage, AuthSession, PageResultExt},
+    routes::auth::AuthPageRequest,
 };
 use axum::extract::State;
 use serde::Deserialize;

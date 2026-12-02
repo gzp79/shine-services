@@ -1,7 +1,7 @@
 use crate::{
     app_state::AppState,
-    handlers::AuthPage,
-    routes::auth::{AuthPageRequest, AuthSession},
+    handlers::{AuthPage, AuthSession},
+    routes::auth::AuthPageRequest,
 };
 use axum::extract::State;
 use serde::Deserialize;
@@ -47,6 +47,6 @@ pub async fn validate(
     )?;
 
     Ok(state
-        .auth_page_handler()
-        .redirect(req.into_auth_session(), query.redirect_url.as_ref(), None))
+        .auth_page_renderer()
+        .redirect(req.into_auth_session(), query.redirect_url.as_ref()))
 }

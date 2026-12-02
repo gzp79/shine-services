@@ -1,4 +1,7 @@
-use crate::{app_config::OIDCConfig, models::ExternalUserInfo, routes::auth::ExternalLoginError};
+use crate::{
+    app_config::OIDCConfig,
+    models::{ExternalLoginError, ExternalUserInfo},
+};
 use anyhow::Error as AnyError;
 use oauth2::{
     basic::BasicTokenType, ClientId, ClientSecret, EmptyExtraTokenFields, EndpointMaybeSet, EndpointNotSet,

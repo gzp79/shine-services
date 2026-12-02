@@ -1,6 +1,7 @@
 use crate::{
     app_state::AppState,
-    integration::mailer::{Email, EmailContent, EmailSender, EmailSenderError},
+    integration::mailer::{Email, EmailContent, EmailSender},
+    models::EmailSenderError,
     settings::IdentitySettings,
 };
 use shine_infra::language::Language;

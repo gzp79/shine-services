@@ -1,12 +1,11 @@
 use crate::{
     app_state::AppState,
-    handlers::{AuthPage, AuthPageHandler},
+    handlers::{AuthPage, AuthPageRenderer, AuthSession, PageResultExt},
     models::TokenKind,
     repositories::{
         identity::{pg::PgIdentityDb, IdentityDb},
         session::{redis::RedisSessionDb, SessionDb},
     },
-    routes::auth::{AuthSession, PageResultExt},
     services::{SessionService, TokenService},
 };
 use url::Url;
@@ -19,7 +18,7 @@ where
     IDB: IdentityDb,
     SDB: SessionDb,
 {
-    page_handler: AuthPageHandler<'a>,
+    page_renderer: AuthPageRenderer<'a>,
     token_service: &'a TokenService<IDB>,
     session_service: &'a SessionService<SDB>,
 }
@@ -30,12 +29,12 @@ where
     SDB: SessionDb,
 {
     pub fn new(
-        page_handler: AuthPageHandler<'a>,
+        page_renderer: AuthPageRenderer<'a>,
         token_service: &'a TokenService<IDB>,
         session_service: &'a SessionService<SDB>,
     ) -> Self {
         Self {
-            page_handler,
+            page_renderer,
             token_service,
             session_service,
         }
@@ -60,7 +59,7 @@ where
                             &[TokenKind::Access, TokenKind::SingleAccess, TokenKind::EmailAccess],
                         )
                         .await
-                        .or_page_with(&self.page_handler, &auth_session, error_url)?;
+                        .or_page_with(&self.page_renderer, &auth_session, error_url)?;
 
                     tracing::debug!("Removing all the session for user {user_id}");
                     if let Err(err) = self.session_service.remove_all(user_id).await {
@@ -74,7 +73,7 @@ where
                         self.token_service
                             .delete(TokenKind::Access, &token)
                             .await
-                            .or_page_with(&self.page_handler, &auth_session, error_url)?;
+                            .or_page_with(&self.page_renderer, &auth_session, error_url)?;
                     }
 
                     tracing::debug!("Removing session for user {user_id}");
@@ -87,12 +86,12 @@ where
         }
 
         let response_session = auth_session.cleared();
-        Ok(self.page_handler.redirect(response_session, redirect_url, None))
+        Ok(self.page_renderer.redirect(response_session, redirect_url))
     }
 }
 
 impl AppState {
     pub fn logout_handler(&self) -> LogoutHandler<'_, PgIdentityDb, RedisSessionDb> {
-        LogoutHandler::new(self.auth_page_handler(), self.token_service(), self.session_service())
+        LogoutHandler::new(self.auth_page_renderer(), self.token_service(), self.session_service())
     }
 }

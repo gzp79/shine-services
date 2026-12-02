@@ -1,5 +1,9 @@
-use super::{api, pages, AuthSessionMeta, OAuth2Client, OIDCClient};
-use crate::{app_config::AppConfig, app_state::AppState};
+use crate::{
+    app_config::AppConfig,
+    app_state::AppState,
+    handlers::AuthSessionMeta,
+    routes::auth::{api, pages, OAuth2Client, OIDCClient},
+};
 use anyhow::Error as AnyError;
 use shine_infra::web::WebAppConfig;
 use utoipa_axum::router::OpenApiRouter;

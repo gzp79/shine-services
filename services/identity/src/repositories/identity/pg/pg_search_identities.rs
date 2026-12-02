@@ -1,6 +1,9 @@
 use crate::{
     models::{Identity, IdentityError},
-    repositories::identity::{pg::PgIdentityDbContext, IdentitySearch, SearchIdentityQuery, MAX_SEARCH_RESULT_COUNT},
+    repositories::identity::{
+        pg::{pg_identities::IdentityRow, PgIdentityDbContext},
+        IdentitySearch, SearchIdentityQuery, MAX_SEARCH_RESULT_COUNT,
+    },
 };
 use postgres_from_row::FromRow;
 use shine_infra::{
@@ -8,8 +11,6 @@ use shine_infra::{
     email::Email,
 };
 use tracing::instrument;
-
-use super::pg_identities::IdentityRow;
 
 impl IdentitySearch for PgIdentityDbContext<'_> {
     #[instrument(level = "info", skip_all)]

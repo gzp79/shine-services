@@ -1,5 +1,5 @@
 use crate::{
-    models::{Identity, IdentityError, TokenInfo, TokenKind},
+    models::{Identity, IdentityError, TokenError, TokenInfo, TokenKind},
     repositories::identity::{IdentityDb, Tokens},
 };
 use chrono::Duration;
@@ -8,16 +8,7 @@ use shine_infra::{
     telemetry::secret_tag,
     web::extracts::{ClientFingerprint, SiteInfo},
 };
-use thiserror::Error as ThisError;
 use uuid::Uuid;
-
-#[derive(Debug, ThisError)]
-pub enum TokenError {
-    #[error("Retry limit reached for token creation")]
-    RetryLimitReached,
-    #[error(transparent)]
-    IdentityError(#[from] IdentityError),
-}
 
 pub struct TokenService<DB: IdentityDb> {
     db: DB,

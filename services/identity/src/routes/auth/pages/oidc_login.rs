@@ -1,7 +1,8 @@
 use crate::{
     app_state::AppState,
-    handlers::AuthPage,
-    routes::auth::{AuthPageRequest, AuthSession, ExternalLoginCookie, ExternalLoginError, OIDCClient, PageResultExt},
+    handlers::{AuthPage, AuthSession, ExternalLoginCookie, PageResultExt},
+    models::ExternalLoginError,
+    routes::auth::{AuthPageRequest, OIDCClient},
 };
 use axum::{extract::State, Extension};
 use chrono::Duration;
@@ -100,6 +101,6 @@ pub async fn oidc_login(
     // 6. Return response
     assert!(response_session.user_session().is_none());
     Ok(state
-        .auth_page_handler()
-        .redirect(response_session, Some(&authorize_url), None))
+        .auth_page_renderer()
+        .redirect(response_session, Some(&authorize_url)))
 }

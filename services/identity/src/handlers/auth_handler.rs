@@ -1,12 +1,14 @@
 use crate::{
     app_state::AppState,
-    models::{Identity, IdentityError, TokenInfo, TokenKind},
+    handlers::AuthSession,
+    models::{AuthError, Identity, IdentityError, TokenInfo, TokenKind},
     repositories::identity::{pg::PgIdentityDb, IdentityDb},
-    routes::auth::{AuthError, AuthSession},
     services::{TokenService, UserService},
 };
-use axum_extra::headers::{authorization::Bearer, Authorization};
-use axum_extra::typed_header::TypedHeader;
+use axum_extra::{
+    headers::{authorization::Bearer, Authorization},
+    typed_header::{TypedHeader, TypedHeaderRejectionReason},
+};
 use shine_infra::web::extracts::ClientFingerprint;
 
 /// Result of a successful authentication attempt
@@ -515,9 +517,6 @@ where
         auth_session: AuthSession,
         fingerprint: &ClientFingerprint,
     ) -> Result<AuthenticationSuccess, AuthenticationFailure> {
-        use crate::routes::auth::AuthError;
-        use axum_extra::typed_header::TypedHeaderRejectionReason;
-
         // Priority 1: Query token
         if let Some(token) = token {
             return self
