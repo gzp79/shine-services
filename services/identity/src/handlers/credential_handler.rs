@@ -66,7 +66,7 @@ where
         site_info: &SiteInfo,
         redirect_url: Option<&Url>,
         error_url: Option<&Url>,
-    ) -> AuthPage {
+    ) -> Result<AuthPage, AuthPage> {
         assert!(auth_session.user_session().is_none(), "Session shall have been cleared");
         assert!(
             auth_session.external_login().is_none(),
@@ -95,7 +95,7 @@ where
                     .await
                 {
                     Ok(result) => result,
-                    Err(err) => return self.page_handler.error(auth_session, err, error_url),
+                    Err(err) => return Err(self.page_handler.error(auth_session, err, error_url)),
                 };
                 auth_session
                     .with_access(Some(TokenCookie {
@@ -117,19 +117,19 @@ where
                 Ok(Some(session)) => session,
                 Ok(None) => {
                     tracing::warn!("User {} has been deleted during login", identity.id);
-                    return self.page_handler.error(
+                    return Err(self.page_handler.error(
                         auth_session.with_access(None),
                         IdentityError::UserDeleted,
                         error_url,
-                    );
+                    ));
                 }
-                Err(err) => return self.page_handler.error(auth_session, err, error_url),
+                Err(err) => return Err(self.page_handler.error(auth_session, err, error_url)),
             };
             auth_session.with_session(Some(user_session))
         };
 
         tracing::info!("Credentials established for: {}", identity.id);
-        self.page_handler.redirect(auth_session, redirect_url, None)
+        Ok(self.page_handler.redirect(auth_session, redirect_url, None))
     }
 }
 

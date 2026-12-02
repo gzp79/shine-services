@@ -55,10 +55,10 @@ where
         site_info: &SiteInfo,
         redirect_url: Option<&Url>,
         error_url: Option<&Url>,
-    ) -> AuthPage {
+    ) -> Result<AuthPage, AuthPage> {
         let identity = match self.user_service.create_with_retry(None, None).await {
             Ok(identity) => identity,
-            Err(err) => return self.page_handler.error(auth_session, err, error_url),
+            Err(err) => return Err(self.page_handler.error(auth_session, err, error_url)),
         };
         tracing::info!("Guest user {} registered", identity.id);
         tracing::trace!("New guest user created: {identity:#?}");

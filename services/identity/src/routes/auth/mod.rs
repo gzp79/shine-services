@@ -10,7 +10,7 @@ mod pages;
 
 pub use self::{
     auth_error::{AuthError, ExternalLoginError},
-    auth_page_request::AuthPageRequest,
+    auth_page_request::{AuthPageRequest, PageResultExt},
     auth_router::AuthRouter,
     auth_session::{AuthSession, AuthSessionMeta, ExternalLoginCookie, TokenCookie},
     oauth2_client::OAuth2Client,

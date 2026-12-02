@@ -51,26 +51,17 @@ where
     pub async fn delete_user(
         &self,
         auth_session: AuthSession,
-        confirmation: Option<&str>,
         redirect_url: Option<&Url>,
         error_url: Option<&Url>,
     ) -> AuthPage {
-        let (user_id, user_name, session_key) =
-            match auth_session.user_session().map(|u| (u.user_id, u.name.clone(), u.key)) {
-                Some(user) => user,
-                None => {
-                    return self
-                        .page_handler
-                        .error(auth_session, AuthError::LoginRequired, error_url)
-                }
-            };
-
-        // check for user confirmation
-        if confirmation != Some(user_name.as_str()) {
-            return self
-                .page_handler
-                .error(auth_session, AuthError::MissingConfirmation, error_url);
-        }
+        let (user_id, session_key) = match auth_session.user_session().map(|u| (u.user_id, u.key)) {
+            Some(user) => user,
+            None => {
+                return self
+                    .page_handler
+                    .error(auth_session, AuthError::LoginRequired, error_url)
+            }
+        };
 
         // validate session as this is a very risky operation
         match self.session_service.find(user_id, &session_key).await {

@@ -251,7 +251,7 @@ test.describe('Email confirmation', () => {
         const token = getEmailLinkToken(mail);
         expect(token).toBeString();
 
-        await api.auth.deleteUserRequest(user.sid, user.name);
+        await api.auth.deleteUser(user.sid, user.name);
 
         // After deletion the session is revoked — completing confirmation is no longer possible
         const response = await api.user.completeConfirmEmailRequest(user.sid, token!);
@@ -597,7 +597,7 @@ test.describe('Email change', () => {
         const token = getEmailLinkToken(mail);
         expect(token).toBeString();
 
-        await api.auth.deleteUserRequest(user.sid, user.name);
+        await api.auth.deleteUser(user.sid, user.name);
 
         // After deletion the session is revoked — completing the change is no longer possible
         const response = await api.user.completeConfirmEmailRequest(user.sid, token!);

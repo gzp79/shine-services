@@ -38,19 +38,16 @@ pub async fn logout(
     State(state): State<AppState>,
     auth_session: AuthSession,
     query: Result<ValidatedQuery<QueryParams>, ErrorResponse<InputError>>,
-) -> AuthPage {
+) -> Result<AuthPage, AuthPage> {
     let req = AuthPageRequest::new(&state, auth_session);
 
-    let query = match req.validate_query(query) {
-        Ok(q) => q,
-        Err(page) => return page,
-    };
+    let query = req.validate_query(query)?;
+    req.validate_redirect_urls(
+        &[("redirectUrl", query.redirect_url.as_ref())],
+        query.error_url.as_ref(),
+    )?;
 
-    if let Some(page) = req.validate_redirect_urls(query.redirect_url.as_ref(), query.error_url.as_ref()) {
-        return page;
-    }
-
-    state
+    Ok(state
         .logout_handler()
         .logout(
             req.into_auth_session(),
@@ -58,5 +55,5 @@ pub async fn logout(
             query.redirect_url.as_ref(),
             query.error_url.as_ref(),
         )
-        .await
+        .await)
 }

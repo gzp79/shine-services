@@ -58,7 +58,7 @@ where
         external_user: &ExternalUserInfo,
         redirect_url: Option<&Url>,
         error_url: Option<&Url>,
-    ) -> AuthPage {
+    ) -> Result<AuthPage, AuthPage> {
         tracing::trace!("Completing external link for user: {external_user:#?}");
         assert!(auth_session.user_session().is_some());
 
@@ -66,11 +66,11 @@ where
         match self.link_service.add_external_link(user.user_id, external_user).await {
             Ok(()) => {}
             Err(IdentityError::ExternalIdConflict) => {
-                return self
+                return Err(self
                     .page_handler
-                    .error(auth_session, AuthError::ProviderAlreadyUsed, error_url)
+                    .error(auth_session, AuthError::ProviderAlreadyUsed, error_url))
             }
-            Err(err) => return self.page_handler.error(auth_session, err, error_url),
+            Err(err) => return Err(self.page_handler.error(auth_session, err, error_url)),
         };
 
         tracing::info!("User {} linked to provider {}", user.user_id, external_user.provider);
@@ -82,7 +82,7 @@ where
         );
         let response_session = auth_session.with_external_login(None);
         assert!(response_session.user_session().is_some());
-        self.page_handler.redirect(response_session, redirect_url, None)
+        Ok(self.page_handler.redirect(response_session, redirect_url, None))
     }
 
     /// Complete external login flow
@@ -99,7 +99,7 @@ where
         redirect_url: Option<&Url>,
         error_url: Option<&Url>,
         create_token: bool,
-    ) -> AuthPage {
+    ) -> Result<AuthPage, AuthPage> {
         tracing::trace!("Completing external login for user: {external_user:#?}");
         assert!(auth_session.user_session().is_none());
         assert!(auth_session.access().is_none());
@@ -126,13 +126,13 @@ where
                     identity
                 }
                 Err(CreateUserError::IdentityError(IdentityError::EmailConflict)) => {
-                    return self
+                    return Err(self
                         .page_handler
-                        .error(auth_session, AuthError::EmailAlreadyUsed, error_url)
+                        .error(auth_session, AuthError::EmailAlreadyUsed, error_url))
                 }
-                Err(err) => return self.page_handler.error(auth_session, err, error_url),
+                Err(err) => return Err(self.page_handler.error(auth_session, err, error_url)),
             },
-            Err(err) => return self.page_handler.error(auth_session, err, error_url),
+            Err(err) => return Err(self.page_handler.error(auth_session, err, error_url)),
         };
 
         let issuance = if create_token {

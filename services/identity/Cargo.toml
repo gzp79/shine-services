@@ -84,7 +84,7 @@ utoipa-swagger-ui = { workspace = true }
 
 lettre = "0.11"
 
-shine-core = { workspace = true }
+shine-core = { workspace = true, features = ["validator"] }
 shine-infra = { workspace = true }
 
 [dev-dependencies]

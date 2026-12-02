@@ -44,30 +44,17 @@ pub async fn oauth2_login(
     Extension(client): Extension<Arc<OAuth2Client>>,
     auth_session: AuthSession,
     query: Result<ValidatedQuery<QueryParams>, ErrorResponse<InputError>>,
-) -> AuthPage {
-    // 1. Create request helper
+) -> Result<AuthPage, AuthPage> {
     let req = AuthPageRequest::new(&state, auth_session);
 
-    // 2. Validate query
-    let query = match req.validate_query(query) {
-        Ok(q) => q,
-        Err(page) => return page,
-    };
+    let query = req.validate_query(query)?;
+    req.validate_redirect_urls(
+        &[("redirectUrl", query.redirect_url.as_ref())],
+        query.error_url.as_ref(),
+    )?;
+    req.validate_captcha(query.captcha.as_deref(), query.error_url.as_ref())
+        .await?;
 
-    // 3. Validate redirect URLs
-    if let Some(page) = req.validate_redirect_urls(query.redirect_url.as_ref(), query.error_url.as_ref()) {
-        return page;
-    }
-
-    // 4. Validate captcha
-    if let Some(page) = req
-        .validate_captcha(query.captcha.as_deref(), query.error_url.as_ref())
-        .await
-    {
-        return page;
-    }
-
-    // 5. Business logic - setup OAuth2 flow
     let key = random::hex_16(state.random());
     let (pkce_code_challenge, pkce_code_verifier) = PkceCodeChallenge::new_random_sha256();
     let (authorize_url, csrf_state) = client
@@ -94,9 +81,8 @@ pub async fn oauth2_login(
             linked_user: None,
         }));
 
-    // 6. Return response
     assert!(response_session.user_session().is_none());
-    state
+    Ok(state
         .auth_page_handler()
-        .redirect(response_session, Some(&authorize_url), None)
+        .redirect(response_session, Some(&authorize_url), None))
 }

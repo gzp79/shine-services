@@ -49,7 +49,8 @@ const config: PlaywrightTestConfig<ServiceOptions> = {
 
         defaultRedirects: {
             redirectUrl: 'https://redirect.local.scytta.com/',
-            errorUrl: 'https://error.local.scytta.com/'
+            errorUrl: 'https://error.local.scytta.com/',
+            pendingUrl: 'https://pending.local.scytta.com/'
         },
 
         /* spell-checker: disable */

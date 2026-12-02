@@ -3,6 +3,7 @@ use crate::{
     handlers::AuthPage,
     routes::auth::{
         AuthPageRequest, AuthSession, ExternalLoginCookie, ExternalLoginError, OIDCClient, OIDCUserInfoExtractor,
+        PageResultExt,
     },
 };
 use axum::{extract::State, Extension};
@@ -42,8 +43,7 @@ pub async fn oidc_auth(
     fingerprint: ClientFingerprint,
     site_info: SiteInfo,
     query: Result<ValidatedQuery<QueryParams>, ErrorResponse<InputError>>,
-) -> AuthPage {
-    // 1. Extract external login cookie
+) -> Result<AuthPage, AuthPage> {
     let ExternalLoginCookie {
         pkce_code_verifier,
         csrf_state,
@@ -56,75 +56,54 @@ pub async fn oidc_auth(
     } = match auth_session.external_login() {
         Some(external_login_cookie) => external_login_cookie.clone(),
         None => {
-            return state
-                .auth_page_handler()
-                .error(auth_session, ExternalLoginError::MissingExternalLoginCookie, None)
+            return Err(state.auth_page_handler().error(
+                auth_session,
+                ExternalLoginError::MissingExternalLoginCookie,
+                None,
+            ))
         }
     };
     let auth_session = auth_session.with_external_login(None);
 
-    // 2. Create request helper
     let req = AuthPageRequest::new(&state, auth_session);
 
-    // 3. Validate query
-    let query = match req.validate_query(query) {
-        Ok(q) => q,
-        Err(page) => return page,
-    };
+    let query = req.validate_query(query)?;
+    req.validate_redirect_urls(&[("redirectUrl", redirect_url.as_ref())], error_url.as_ref())?;
 
-    // 4. Validate redirect URLs
-    if let Some(page) = req.validate_redirect_urls(redirect_url.as_ref(), error_url.as_ref()) {
-        return page;
-    }
-
-    // 5. Business logic - OIDC authentication
     let auth_code = AuthorizationCode::new(query.code);
     let auth_csrf_state = query.state;
 
-    let core_client = match client.client().await {
-        Ok(client) => client,
-        Err(err) => return req.error_page(ExternalLoginError::OIDCDiscovery(format!("{err}")), error_url.as_ref()),
-    };
+    let core_client = client
+        .client()
+        .await
+        .map_err(|err| ExternalLoginError::OIDCDiscovery(format!("{err}")))
+        .or_page(&req, error_url.as_ref())?;
 
-    let nonce = match nonce {
-        Some(nonce) => nonce,
-        None => return req.error_page(ExternalLoginError::MissingNonce, error_url.as_ref()),
-    };
+    let nonce = nonce
+        .ok_or(ExternalLoginError::MissingNonce)
+        .or_page(&req, error_url.as_ref())?;
 
     // Check for Cross Site Request Forgery
     if csrf_state != auth_csrf_state {
         tracing::trace!("CSRF test failed: [{csrf_state}], [{auth_csrf_state}]");
-        return req.error_page(ExternalLoginError::InvalidCSRF, error_url.as_ref());
+        return Err(req.error_page(ExternalLoginError::InvalidCSRF, error_url.as_ref()));
     }
 
     // Exchange the code with a token.
-    let exchange_request = match core_client.exchange_code(auth_code) {
-        Ok(request) => request,
-        Err(err) => {
-            return req.error_page(
-                ExternalLoginError::TokenExchangeFailed(format!("{err:#?}")),
-                error_url.as_ref(),
-            )
-        }
-    };
-    let token = match exchange_request
+    let exchange_request = core_client
+        .exchange_code(auth_code)
+        .map_err(|err| ExternalLoginError::TokenExchangeFailed(format!("{err:#?}")))
+        .or_page(&req, error_url.as_ref())?;
+    let token = exchange_request
         .set_pkce_verifier(PkceCodeVerifier::new(pkce_code_verifier))
         .request_async(&client.reqwest_client())
         .await
-    {
-        Ok(token) => token,
-        Err(err) => {
-            return req.error_page(
-                ExternalLoginError::TokenExchangeFailed(format!("{err:#?}")),
-                error_url.as_ref(),
-            );
-        }
-    };
+        .map_err(|err| ExternalLoginError::TokenExchangeFailed(format!("{err:#?}")))
+        .or_page(&req, error_url.as_ref())?;
 
-    let external_user = match core_client.get_external_user_info(client.provider.clone(), &token, nonce) {
-        Ok(external_user) => external_user,
-        Err(err) => return req.error_page(err, error_url.as_ref()),
-    };
+    let external_user = core_client
+        .get_external_user_info(client.provider.clone(), &token, nonce)
+        .or_page(&req, error_url.as_ref())?;
 
     // 6. Return response
     if linked_user.is_some() {

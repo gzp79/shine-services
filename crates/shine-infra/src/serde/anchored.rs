@@ -1,4 +1,4 @@
-use crate::web::compile_anchored_bytes;
+use crate::web::compile_anchored;
 use regex::bytes::Regex;
 use serde::{de::Error as SerdeError, Deserializer, Serialize, Serializer};
 
@@ -26,9 +26,7 @@ where
     let patterns: Vec<String> = serde::Deserialize::deserialize(deserializer)?;
     patterns
         .iter()
-        .map(|r| {
-            compile_anchored_bytes(r).map_err(|err| SerdeError::custom(format!("Anchored regex config error: {err}")))
-        })
+        .map(|r| compile_anchored(r).map_err(|err| SerdeError::custom(format!("Anchored regex config error: {err}"))))
         .collect()
 }
 

@@ -18,7 +18,7 @@ const SESSION_EXPIRED: &str = "auth-session-expired";
 const EMAIL_CONFLICT: &str = "auth-register-email-conflict";
 const EXTERNAL_ID_CONFLICT: &str = "auth-register-external-id-conflict";
 const MISSING_CONFIRMATION: &str = "auth-not-confirmed";
-const EMAIL_LOGIN: &str = "auth-email-login";
+const INVALID_CSRF_TOKEN: &str = "auth-invalid-csrf";
 
 const EXTERNAL_MISSING_COOKIE: &str = "external-missing-cookie";
 const EXTERNAL_INVALID_NONCE: &str = "external-invalid-nonce";
@@ -82,8 +82,8 @@ pub enum AuthError {
     EmailAlreadyUsed,
     #[error("Missing operation confirmation")]
     MissingConfirmation,
-    #[error("Waiting email login flow")]
-    EmailLogin,
+    #[error("Missing or invalid CSRF token")]
+    InvalidCsrfToken,
 
     #[error(transparent)]
     InputError(#[from] InputError),
@@ -123,7 +123,7 @@ impl From<AuthError> for Problem {
             AuthError::ProviderAlreadyUsed => Problem::conflict(EXTERNAL_ID_CONFLICT),
             AuthError::EmailAlreadyUsed => Problem::conflict(EMAIL_CONFLICT),
             AuthError::MissingConfirmation => Problem::conflict(MISSING_CONFIRMATION),
-            AuthError::EmailLogin => Problem::new(StatusCode::ACCEPTED, EMAIL_LOGIN),
+            AuthError::InvalidCsrfToken => Problem::new(StatusCode::FORBIDDEN, INVALID_CSRF_TOKEN),
 
             AuthError::InputError(input_error) => {
                 let input_problem: Problem = input_error.into();

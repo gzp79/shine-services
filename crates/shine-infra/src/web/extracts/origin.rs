@@ -52,3 +52,15 @@ where
         Ok(Self(origin.to_string()))
     }
 }
+
+/// Check the `Origin` header of a request that does not go through the CORS layer, like a form post of a browser.
+///
+/// A browser sends the header on every cross-origin `POST`, so a present header must match one of the allowed
+/// origins (an opaque `null` origin or a header that is not valid text never does). A missing header is
+/// accepted: it is not a cross-origin browser request, and such a request is protected by other means (CSRF token).
+pub fn is_allowed_origin_header(allowed_origins: &[regex::bytes::Regex], origin: Option<&header::HeaderValue>) -> bool {
+    match origin {
+        None => true,
+        Some(origin) => allowed_origins.iter().any(|r| r.is_match(origin.as_bytes())),
+    }
+}

@@ -3,7 +3,7 @@ use crate::{
     integration::{mailer::smtp::SmtpEmailSender, CaptchaValidator},
     models::events::identity::IdentityTopic,
     repositories::{identity::pg::PgIdentityDb, session::redis::RedisSessionDb},
-    services::{LinkService, RoleService, SessionService, TokenService, UserService},
+    services::{CsrfService, LinkService, RoleService, SessionService, TokenService, UserService},
     settings::{IdentitySettings, TokenSettings},
 };
 use anyhow::{anyhow, Error as AnyError};
@@ -24,6 +24,7 @@ struct Inner {
     random: SystemRandom,
     tera: Tera,
     captcha_validator: CaptchaValidator,
+    csrf_service: CsrfService,
     session_service: SessionService<RedisSessionDb>,
     email_sender: SmtpEmailSender,
     events: Arc<TopicBus<IdentityTopic>>,
@@ -69,6 +70,7 @@ impl AppState {
                     ttl_email_login_token: Duration::seconds(i64::try_from(config_auth.auth_session.ttl_email_token)?),
                 },
                 allowed_redirect_urls,
+                allowed_origins: config.service().allowed_origins.clone(),
                 external_providers: config_auth.collect_providers(),
                 page_redirect_time: config_auth.page_redirect_time,
                 super_user_api_key_hash: config_auth.super_user_api_key_hash.clone(),
@@ -85,6 +87,12 @@ impl AppState {
         };
 
         let captcha_validator = CaptchaValidator::new(&config.service().captcha_secret);
+
+        let csrf_service = CsrfService::new(
+            &config.service().session_secret,
+            &config_auth.auth_session.csrf_salt,
+            config_auth.auth_session.ttl_csrf_token,
+        )?;
 
         let session_service = {
             let ttl_session = std::time::Duration::from_secs(config.service().session_ttl);
@@ -141,6 +149,7 @@ impl AppState {
             random: SystemRandom::new(),
             tera,
             captcha_validator,
+            csrf_service,
             session_service,
             email_sender,
             events,
@@ -165,6 +174,10 @@ impl AppState {
 
     pub fn captcha_validator(&self) -> &CaptchaValidator {
         &self.0.captcha_validator
+    }
+
+    pub fn csrf_service(&self) -> &CsrfService {
+        &self.0.csrf_service
     }
 
     pub fn session_service(&self) -> &SessionService<RedisSessionDb> {

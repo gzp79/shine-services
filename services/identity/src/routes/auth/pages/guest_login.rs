@@ -39,30 +39,17 @@ pub async fn guest_login(
     auth_session: AuthSession,
     fingerprint: ClientFingerprint,
     site_info: SiteInfo,
-) -> AuthPage {
-    // 1. Create request helper
+) -> Result<AuthPage, AuthPage> {
     let req = AuthPageRequest::new(&state, auth_session);
 
-    // 2. Validate query
-    let query = match req.validate_query(query) {
-        Ok(q) => q,
-        Err(page) => return page,
-    };
+    let query = req.validate_query(query)?;
+    req.validate_redirect_urls(
+        &[("redirectUrl", query.redirect_url.as_ref())],
+        query.error_url.as_ref(),
+    )?;
+    req.validate_captcha(query.captcha.as_deref(), query.error_url.as_ref())
+        .await?;
 
-    // 3. Validate redirect URLs
-    if let Some(page) = req.validate_redirect_urls(query.redirect_url.as_ref(), query.error_url.as_ref()) {
-        return page;
-    }
-
-    // 4. Validate captcha
-    if let Some(page) = req
-        .validate_captcha(query.captcha.as_deref(), query.error_url.as_ref())
-        .await
-    {
-        return page;
-    }
-
-    // 5. Clear auth state and register guest
     tracing::debug!("New user registration flow triggered...");
     let auth_session = req.clear_auth_state().await.into_auth_session();
 

@@ -4,33 +4,20 @@ Non-SDP investigation notes. Not kept in sync with the code.
 
 Open findings for the builder service: the hub and WebSocket layer (`services/hub`, `routes/ws`, `repositories/hub_registry`), the command stream (Redis inbox, relay, persistence, Postgres log, worker, registry, stream access), the shared `shine-infra` / `shine-core` code it runs on, its web clients (`shine-game` replica, web hub client) and the deployment files in front of it (nginx, Dockerfile, Fly, CI). Out of scope: the identity service and unrelated crates.
 
-**Method.** Static reading only, no live system touched, nothing exploited, no scanner or test run (`cargo audit`, `cargo deny`, `clippy` and the tests were not run). Every item was re-checked against the code at the time of writing; items that turned out fixed or wrong are listed under [No longer valid](#no-longer-valid). Line numbers drift, treat them as pointers.
+**Method.** Static reading only, no live system touched, nothing exploited, no scanner or test run (`cargo audit`, `cargo deny`, `clippy` and the tests were not run). Every item was re-checked against the code at the time of writing; fixed items are removed. Line numbers drift, treat them as pointers.
 
 **Paths** are relative to `services/builder/src/` unless they start with `crates/`, `client/`, `services/`, `.claude/` or `.github/`.
 
-**Status:** `NEEDS ATTENTION`. No Critical or High finding. Three Medium findings (H2, C5, L18), six Low / Medium ones (H1, H3, L2, E1, H4, C1), one Low finding (L19), and a long tail of Low ones. This is not a statement that the service is secure; see [Limitations](#limitations).
+**Status:** `NEEDS ATTENTION`. No Critical or High finding. Two Medium findings (C5, L18), six Low / Medium ones (H1, H3, L2, E1, H4, C1), and a long tail of Low ones (H2 among them). This is not a statement that the service is secure; see [Limitations](#limitations).
 
 **Design assumption.** Several builder instances may serve the same stream, each with its own worker reading the same Redis inbox and appending to the same Postgres log. Redis pub/sub wakes are best effort. Production serves a fixed allow-list of two streams (`chat/global`, `pixelMap/pixel-demo`) behind nginx on a single Fly machine type.
-
-## Accepted decisions (not findings)
-
-These were decided earlier and are kept as conventions. Several were also flagged independently in this pass; the consequence is recorded so nobody re-opens them by accident.
-
-- **`command_id` is a client-owned placeholder; the server does not dedup by it.** Consequences: a client retry after a lost reply (`CommandFailure::Failed`) can be stored twice, and a user can reuse another user's public chat message id (`ChatCommand::Add` takes the message id from the command id, `crates/shine-game/src/replica/chat.rs:85`). Server state stays consistent: the author always comes from the session, and `Remove` / `Replace` require id and author to match. Clients must not trust message ids as unique.
-- **The inbox soft backpressure limit is the only size bound** (`XADD` without `MAXLEN`, `repositories/command_inbox/redis/inbox.rs:24-46`). Between two 250 ms polls the inbox can overshoot the 1024 high watermark by the aggregate push rate; bounded and transient.
-- **A missing hub registry row means inactive.** After a Redis flush or restart every connection is dropped as `HeartbeatInactive` at the next heartbeat (up to 300 s) and reconnects; the reconnect storm is accepted. (It does run through the hub loop, see H1.)
-- **Only the literal `prod` stage requires TLS** for Postgres; a new stage on a hosted database needs its own TLS check.
-- **`panic = "abort"` on release.** A panic is a critical bug and the platform restarts the service. Findings that only matter when a panic is survived are moot. No panic reachable from client input was found.
-- **Once a V1 migration has run on a database that is not purged, change it only with a new migration.**
-- **`Problem::log` dumping internals at `info` / `error`** is a documented exception to "sensitive data: trace only".
-- **Every authenticated user may read and write every allow-listed stream**, and every subscriber learns every author's raw `user_id` (R22).
 
 ## Summary
 
 | ID | Sev | Area | Finding |
 |----|-----|------|---------|
 | H1 | Low / Medium | availability | Hub command loop does Redis I/O inline and serially |
-| H2 | Medium | session | An open socket keeps an idle session alive forever; a revoked session works for up to 15 min; no max session age |
+| H2 | Low | session | A revoked session keeps its socket and stream access for up to 15 min; the periodic check ignores the fingerprint |
 | C5 | Medium | client | Stale state after reconnect; the web hub reconnects after every close, including "replaced", so two tabs fight forever |
 | H3 | Low / Medium | authz | A dropped, replaced or revoked connection can still open streams and push commands |
 | L2 | Low / Medium | multi-instance | Persisted-version wakes are ignored; a peer that missed a wake stays stale |
@@ -49,9 +36,7 @@ These were decided earlier and are kept as conventions. Several were also flagge
 | L6 | Low | correctness | Inbox cursor never detects an id regression |
 | L7 | Low | correctness | Inbox trim only after commands are stored |
 | L8 | Low | perf | `ensure_stream` writes on every worker load |
-| L9 | Low | correctness | Load/prune race yields a `Gap` |
 | L12 | Low | compat | Rolling deploy: old binary cannot decode new command variants |
-| L14 | Low | misc | Chat text stored and relayed raw |
 | L15 | Low | lifecycle | A stale `StreamFailed` tears down a healthy successor worker |
 | L16 | Low | lifecycle | A subscribe can be lost at worker idle-unload |
 | L17 | Low | availability | `Contention` after 8 lost head CASes makes the worker give up |
@@ -71,11 +56,9 @@ These were decided earlier and are kept as conventions. Several were also flagge
 | R18 | Low | compat | Unversioned Redis keys and channel; no environment prefix |
 | R19 | Low | docs | Single-primary Redis assumed, undocumented |
 | R22 | Low | design | Raw `user_id` in commands |
-| R23 | Low | resource leak | No TCP keepalive / user timeout on the listener |
 | O2 | Low | logging | Info-level spans/logs on hot paths |
 | O5 | Low | perf | Registry notices enqueue commands for users the instance does not hold |
 | O6 | Low | protocol | Protocol gaps (no version/connection id, silent drops, OpenAPI) |
-| X1 | Info | misc | Control frames uncharged, public `/info/version`, zero-duration config, dead `UserAlreadyConnected`, benign leftovers |
 
 ---
 
@@ -95,14 +78,11 @@ Why it matters: the checkout waits `pool_timeout`, default 30 s (`crates/shine-i
 
 Fix, if needed: a short `pool_timeout` in the builder's `redisCns`, a separate small pool for the hub, a `tokio::time::timeout(1-2 s)` around the registry calls in the loop, or moving `remove_connection` and the heartbeat off the loop (the in-memory map is authoritative locally, so the registry write can be an async write with retry).
 
-### H2. Session lifetime: no max age, sliding refresh, slow revocation (Medium)
+### H2. Revoked sessions keep their socket for up to one check interval (Low)
 
-- `get_current_user` runs `EXPIRE` on the sentinel and data keys on every call (`crates/shine-infra/src/session/current_user_service.rs:131-136`) and has an open `todo` for a maximum session lifetime (`:130`). `created_at` is only reported as `session_start`.
-- The session checker (`services/hub/tasks/session_checker.rs:41-43`) validates sessions through that same call, so for a WebSocket-only user the checker is the only keepalive: while a socket stays open the session never reaches its 1800 s inactivity expiry (`services/config/common.prod.json`, `sessionTtl`). `session_check` must therefore stay well below `sessionTtl` (900 s in prod, `services/builder/server_config.prod.json`); no config validation enforces it.
-- A revoked session (logout, admin revoke) keeps its socket and its stream access for up to 900 s plus the tick time. The check only tests that the session exists: it does not re-check the fingerprint (`SessionCompromised` is raised only by the upgrade extractor, `crates/shine-infra/src/session/current_user.rs:104`, never by the periodic lookup) or stream authorization.
-- The lookups run with bounded concurrency (32), and a Redis outage logs one warning per tick with a count.
+The session checker (`services/hub/tasks/session_checker.rs`) validates every open socket with a batched, read-only `are_sessions_valid` call once per `session_check` (900 s default and in prod). A revoked session (logout, admin revoke, deletion) therefore keeps its socket and its stream access for up to that interval plus the tick time. The check tests only that the session exists: it does not re-check the fingerprint (`SessionCompromised` is raised only by the upgrade extractor, `crates/shine-infra/src/session/current_user.rs:100`) or stream authorization.
 
-Fix, if needed: a read-only check that does not extend the lifetime (a product decision, it stops the checker keeping WebSocket-only sessions alive), plus a hard maximum age from `session_start`; revoke by event (publish on logout); or a batched lookup (one pipeline per tick). A shorter `session_check` makes the window smaller, not gone.
+Fix, if needed: revoke by event (publish on logout and deletion) or shorten `session_check`, which makes the window smaller, not gone. The invalidation barrier of the [identity audit](identity-security-audit.md) (I1/I2) would cover deletion and role changes.
 
 ### H3. A dropped connection can still subscribe and push (Low / Medium)
 
@@ -154,10 +134,6 @@ The heartbeat is a multi-key Lua `EVAL` over up to 256 keys (`redis_hub_connecti
 ### R22. Raw `user_id` in commands (Low, design)
 
 Every command sent to subscribers carries the sender's raw `user_id` (`WireStreamCommand`, `routes/ws/message.rs:68-73`). Decide and document.
-
-### R23. No TCP keepalive on the listener (Low)
-
-`crates/shine-infra/src/web/web_app.rs:395` is a plain `TcpListener::bind` plus `axum::serve` (the TLS branch uses `axum_server::bind_rustls`); neither sets keepalive or a user timeout. The application layer already ends half-open peers (idle 90 s, ping 30 s, write 10 s), and in the container the builder sits behind nginx on loopback, so the benefit is small. The `send_drain` abort has no test.
 
 ### A1. Access is by stream id only (Low)
 
@@ -253,17 +229,9 @@ Trimming happens only in `finish`, after a successful append, through the highes
 
 `repositories/command_log/pg/stream.rs:222-230` is an upsert (`ON CONFLICT DO UPDATE SET id = cl_streams.id`): a dead tuple and a row write lock per reload, contending with append CAS. It is called unconditionally from `load_once` (`stream_log_service.rs:106`). Fix: `DO NOTHING` plus a `SELECT` first, not on read-only loads.
 
-### L9. Load/prune race (Low, practically None at defaults)
-
-`StreamLogService::load_once` reads head, latest snapshot and tail in separate queries (`stream_log_service.rs:105-119`). `prune` deletes commands below the `keep_snapshots`-th newest snapshot (`repositories/command_log/pg/prune.rs:9-24`), so the race needs `keep_snapshots` newer snapshots between two queries: three at the default (about 300 commands with `snapshotEvery` 100), one if `keepSnapshots` is 1. The tail then starts above the snapshot, `apply_next` fails with `Gap` (`Corrupt`) and the worker gives up; the log is not damaged and a resubscribe heals it. Fix: one snapshot-isolated transaction.
-
 ### L12. Rolling deploys and the command codec (Low)
 
 There is no codec versioning (`decode_command` is postcard plus a canonical-form check, `crates/shine-game/src/replica/codec.rs:35-41`). An older binary meeting a command variant added by a newer one behaves differently by path: a command read back from the log fails `to_envelope` with `Corrupt` (`command_log_types.rs:29-30`) and the worker gives up repeatedly for that stream; an undecodable inbox entry is dropped as "malformed" (`stream_relay.rs:221-229`) and not trimmed, so the old instance silently ignores the new commands. Fix: version the command codec, gate new variants. Related: R18.
-
-### L14. Chat text is raw (Low)
-
-Stored and relayed raw; `is_well_formed` checks only `!text.trim().is_empty()` and `text.len() <= 2000` (`crates/shine-game/src/replica/chat.rs:109-115`). Clients must escape. No `innerHTML` use in a chat renderer was found in `client/web/src`.
 
 ### L15. A stale `StreamFailed` tears down a healthy successor worker (Low)
 
@@ -330,76 +298,19 @@ Open:
 
 ---
 
-## Informational (X1)
-
-- **Control frames are uncharged.** Ping, Pong and Close frames skip the budget and every frame resets the 90 s idle timer (`routes/ws/connect.rs:234-235`). CPU cost only: tungstenite keeps one pending Pong, so memory is bounded.
-- **Public `/info/version`** returns the app version and environment without authentication; `/info/status` and the telemetry config need `READ_TRACE` (`crates/shine-infra/src/health/health_router.rs`). Swagger and `x-powered-by` default to off and prod does not enable them.
-- **Zero `streamShutdownTimeout` duration in `HubConfig`** has no validator (`services/hub/hub_service.rs:57-58`). It is config-only, not client-reachable. Zero heartbeat and session-check durations, plus a sub-second heartbeat yielding a zero registry TTL, are tracked in L19. `SocketTimeouts` and the stream configs are validated.
-- **Benign leftovers.** The grace timer is the last arm of a `biased` select (`stream_worker.rs:285,326-329`): it can wait while the other arms stay ready, but its deadline is kept and it fires once the load pauses, and unloading a stream that is still being fed is not obviously wanted. Targeted sends skip the topic check that `broadcast` applies (`services/hub/hub_connections.rs:145,163,185`): inconsistent but harmless. `UserAlreadyConnected` is never constructed (`models/hub_error.rs:9,35`). `serve_socket` has no drop guard, but no code path cancels the future (`on_upgrade` spawns it).
-- **Deliberate ordering.** The connection tracker polls its ticker before lifecycle events on purpose, to keep TTL refreshes from being starved (`services/hub/tasks/background_task.rs:157-181`). Events are not drained only while `on_tick` runs, and `MissedTickBehavior::Delay` spaces ticks by a full interval.
-- **`ping` and `any` are config-gated.** See A6 and A1.
-
----
-
-## No longer valid
-
-Items from earlier notes that were re-checked and are fixed or were wrong.
-
-- **No PG `statement_timeout`: fixed.** Every Postgres connection now gets `-c statement_timeout=10000` by default, plus `tcp_user_timeout` and keepalives (`crates/shine-infra/src/db/postgres/pg_connection.rs:365-415`, applied in `create_postgres_pool` at `:458`); migrations lift it (`:152-159`). `append` still sets its own `lock_timeout` and `idle_in_transaction_session_timeout`.
-- **`list_connections` and its `SCAN` are gone**, and there is no `MGET` or `SCAN` left (R19 now concerns only the Lua heartbeat).
-- **The registry listener no longer "silently" fails:** a failed first subscribe now ends the service (R9).
-- **A tick starving lifecycle events is deliberate**, not a defect (see Informational); the proposed "drain events before ticking" would reverse the intended priority.
-- **Session lookups do not share the hub's Redis pool:** they use a separate pool built from `session_redis_cns` (`crates/shine-infra/src/session/current_user_service.rs:66-71`). The shared one is the builder pool (H1).
-- **The `ConnectUser` registry-failure hub case is tested** (`services/hub/tests/fault.rs:62`, `connect_is_rejected_when_the_registry_write_did_not_land`); the missing part is what the client sees (R10).
-
----
-
 ## Tests
 
 | Gap | Where |
 |---|---|
 | Stress tests are small (12 to 48 users) and the test hub runs with heartbeat and session check at 3600 s, so scale, cascades, a command loop that ends early and a Redis flush are untested; 12 fixed sleeps and `tick * N` waits remain. | `testing/hub/test_hub.rs:33,50-51`; `services/hub/tests/contention.rs`, `fault.rs`, `lifecycle.rs`, `streams.rs` |
 | Missing fault and race cases: listener failure (supervisor reporting is tested, a listener failure is not), half-open or oversized frames, id regression. | `services/hub/tests/lifecycle.rs:575-599`; `routes/ws/connect_test.rs`; `services/command_stream/stream_worker_test.rs` |
-| New in this pass, none covered: H1 (Redis latency or cut through the existing toxiproxy setup, then connect and disconnect a batch and measure how long `SubscribeStream` waits), H2 (delete the session key in Redis and measure how long `streamCommand` keeps succeeding; keep a socket open past `sessionTtl` and check the session still exists), H3 (stall the hub loop in the test hub, drop the connection, send subscribe plus command from the old socket), L15, L16, L17. | `services/hub/tests/`, `testing/hub/test_hub.rs` |
+| New in this pass, none covered: H1 (Redis latency or cut through the existing toxiproxy setup, then connect and disconnect a batch and measure how long `SubscribeStream` waits), H2 (delete the session key in Redis and measure how long `streamCommand` keeps succeeding), H3 (stall the hub loop in the test hub, drop the connection, send subscribe plus command from the old socket), L15, L16, L17. | `services/hub/tests/`, `testing/hub/test_hub.rs` |
 | Mutation blind spots: `a_close_reason_ends_the_socket_with_it` and `the_close_reason_is_not_lost_when_the_queue_is_full` assert the `CLOSE_CODE_*` constants against the same constants production uses (the table test uses literals and is fine); no test drives `AppState` wiring; the `timeouts.send_drain` abort is untested (`connect_test.rs:558` only configures it). | `routes/ws/connect_test.rs:74-83,105-120,143-161`; `app_state.rs`; `routes/ws/connect.rs:339-341` |
 | Rust, `shine-infra`: the prod TLS check is tested for rejections only (`prod_rejects_non_require_sslmode_even_with_pool_params`, `prod_check_runs_after_pool_params_are_validated`); no pool-level test that `sslmode=require` is accepted. `apply_session_timeouts` and the `statement_timeout` default have no tests in that module. Migrations under the timeout need a database and have no test. | `crates/shine-infra/src/db/postgres/pg_connection.rs:392-415,519-539` |
 | Rust, builder: what the client sees when `ConnectUser` registry creation fails (R10), and `ensure_stream` (L8). | `services/command_stream/` |
 | Rust, `shine-game` `client_stream`: a mid-batch gap (only a first-command gap is covered), a command that fails to decode, a checkpoint mismatch while `Waiting` (only `Live` is covered), overlapping `Sync` tails, trailing snapshot bytes, `HASH_HISTORY` eviction at 256, a `failed` nack on a known pending command, a command folded into the snapshot but absent from the tail. | `crates/shine-game/tests/replica/client_stream.rs` |
 | TypeScript: only two tests exist for the hub (subscribe routing, reconnect and restore). Missing: stale live after reconnect, a hang in waiting, an immediate close after open with growing delay, no reconnect on a 4001 close, `connect()` twice, the `desynced` timer re-arming, `resync()` while closed or replaced. Nothing tests the pixel-map experiment's stream handling. | `client/web/src/engine/net/websocket-stream-hub.test.ts` |
 | `shine-test` panic hook exits the whole run on a panic in a background thread (`std::process::exit(-1)`, exit code `0xffffffff` on Windows, no summary); a test that expects a spawned-task panic cannot exist. The fuzz CI job uses an unpinned nightly (`dtolnay/rust-toolchain@nightly`) and the cache covers only `~/.cargo/registry` and `~/.cargo/git`, so `cargo install cargo-fuzz` is repeated. | `crates/shine-test/src/lib.rs:60-84`; `.github/workflows/fuzz_ci.yml:26-38` |
-
----
-
-## Verified as sound
-
-No action needed.
-
-**Connect path and sockets**
-- Authentication runs first: signed cookie (HMAC, key of at least 64 bytes), fingerprint match, Redis-backed session; the session key is 128 bits from `ring` and Redis holds only its SHA-256. Then the host check, `Origin` (required, anchored regexes, empty allow-list denies everything), the per-user connect rate and the global connection cap, all before the upgrade. Allow-lists fail closed.
-- Admission permits do not leak: the permit is bound for the whole socket task, released if the upgrade fails, and every exit path of `serve_socket` finishes or aborts both child tasks. Rate buckets are per authenticated user, refused attempts cost a token, idle buckets are swept every 60 s.
-- Size limits: `max_message_size` and `max_frame_size` are 32 KB; the base64 text is length-checked before decoding; commands are re-checked against 16 KB, a canonical postcard re-encode check and per-kind well-formedness; ping id is capped at 255; binary frames are ignored. Per-socket token buckets close floods after 20 consecutive denials. Time going backwards in the token bucket is a no-op and the rates are validated finite and positive.
-- Slow consumers: egress is bounded (1000) with `try_send`; a full queue drops the subscription; writes have a 10 s timeout, pings go every 30 s and the receive side times out after 90 s. The broadcaster never blocks. Internal consumers are unbounded by design.
-- Identity: `user_id` and `connection_id` always come from the server-side session and the hub, never from the client payload; the broadcast `user_id` comes from the Redis entry written by `push`; `CommandFailed` goes only to the sender's connection.
-- Hub lifecycle events are not forwarded to clients.
-
-**Hub invariants**
-- `users` and `connections` are mutated only on the loop; replacement removes the old entry before registering; a stale `DisconnectUser` is keyed by connection id and cannot remove a fresh reconnect (this also holds for heartbeat, session check and registry changes); lock scopes in `Connections` contain no awaits and only non-blocking `try_send`; no `std` lock is held across an await in the registry.
-- Ordering: `ConnectUser`, `SubscribeStream` and `DisconnectUser` are FIFO on one channel; a subscribe that lands after the connection is gone is undone. A subscribe registered before an abort never ends half-registered.
-- No supervised task ends on a client-triggerable event (no remote kill switch): only the hub loop, the dispatcher, the heartbeat, the session checker and the registry listener are supervised, and the listener ends only on a failed first subscribe.
-- Shutdown: the `Shutdown` event is queued ahead of `subscribers.clear()`, the dispatcher is joined with a 10 s worker timeout and a 5 s registry cleanup cap, and commands queued after `Shutdown` are dropped and their sockets get `Gone`.
-
-**Command stream**
-- Identity of streams: `StreamId` accepts only an exact lowercase kind and an ASCII id of `[A-Za-z0-9_.:-]`, 1 to 64 bytes, no normalization, so no case or unicode aliases and no kind collisions; the allow-list, the Redis key and the DB row all use the same string. Prod allow-lists exactly `chat/global` and `pixelMap/pixel-demo`.
-- Injection: every Redis and SQL statement is static or parameterized, there is no `format!` into SQL and no Lua taking user text; the inbox push is one atomic `MULTI` (`XADD` + `EXPIRE` + `PUBLISH`); `XRANGE` exclusive ranges, `MINID` trim (checked overflow) and numeric `InboxId` ordering are right.
-- No poisoned stream: `is_well_formed` runs at push and again at ingest, `ReplayState::apply` has no error path and cannot panic, `to_envelope` recomputes `command_hash` and the chain hash is verified on every apply; a malformed entry is dropped, never persisted.
-- Append: dense-run assumptions are guaranteed by the relay, index arithmetic is guarded (`repositories/command_log/pg/append.rs`), `ON CONFLICT DO NOTHING` plus a CAS on `(version, chain_hash)` serialize concurrent writers and roll back losing inserts; the chain hash binds command, user and inbox identity. Pruning keeps at least `keep_snapshots` snapshots, snapshot bytes come only from the server replica, and `page_size`, `snapshot_every` and `keep_snapshots` are validated as at least 1.
-- Exactly-once across a crash: inbox entries are trimmed only after a successful append and replay, and a reload resets `read_index` to the last stored inbox id, so entries sequenced optimistically but not persisted are re-read, not lost. Overlapping workers are serialized by the log CAS and the chain-hash checks, so there are no forked or duplicated versions.
-- Worker select arms, `SocketReceiver::next`, `GraceTimer::wait` and the background loops are cancel-safe.
-
-**Configuration and deployment**
-- `fullProblemResponse` is `false`, Swagger and `x-powered-by` are off, `Problem` values carry sensitive data only via `with_sensitive_str`, and client payloads appear only at `trace`.
-- There is no `unsafe` in `services/builder`, `shine-infra` or `shine-core`.
-- The container runs as the unprivileged `nginx` user and TLS terminates at the platform; the deploy job runs only on `main`; port 7001 is not exposed from the container.
 
 ---
 

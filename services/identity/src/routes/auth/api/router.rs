@@ -1,4 +1,4 @@
-use super::{external_links, external_providers, sessions, tokens, user_email_confirm, user_info};
+use super::{csrf, external_links, external_providers, sessions, tokens, user_email_confirm, user_info};
 use crate::app_state::AppState;
 use utoipa_axum::{router::OpenApiRouter, routes};
 
@@ -17,4 +17,5 @@ pub fn api_routes() -> OpenApiRouter<AppState> {
         .routes(routes!(external_links::delete_external_link))
         .routes(routes!(sessions::list_sessions))
         .routes(routes!(sessions::refresh_session))
+        .routes(routes!(csrf::get_csrf_token))
 }

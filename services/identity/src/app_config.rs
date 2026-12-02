@@ -1,5 +1,6 @@
 use crate::repositories::DBConfig;
 use serde::{Deserialize, Serialize};
+use shine_core::validation::non_zero_duration;
 use shine_infra::{serde::duration, web::FeatureConfig};
 use std::{
     collections::{HashMap, HashSet},
@@ -8,11 +9,19 @@ use std::{
 use url::Url;
 use validator::Validate;
 
-#[derive(Clone, Debug, Serialize, Deserialize)]
+#[derive(Clone, Debug, Serialize, Deserialize, Validate)]
 #[serde(rename_all = "camelCase")]
 pub struct AuthSessionConfig {
     pub external_login_cookie_secret: String,
     pub token_cookie_secret: String,
+    /// Secret salt of the CSRF token key, derived together with the session secret. It is not set in the
+    /// config files of the deployed stages, it comes from the secrets.
+    #[validate(length(min = 16))]
+    pub csrf_salt: String,
+    /// The time to live of a CSRF token in seconds. A form has to be posted within this time of getting its token.
+    #[serde(default = "duration::seconds::<1800>", with = "duration::seconds")]
+    #[validate(custom(function = "non_zero_duration"))]
+    pub ttl_csrf_token: Duration,
 
     /// The maximum time to live for an access (remember me) token in seconds
     pub ttl_access_token: usize,
@@ -59,7 +68,7 @@ pub struct OIDCConfig {
     pub ttl_client: Option<usize>,
 }
 
-#[derive(Clone, Debug, Serialize, Deserialize)]
+#[derive(Clone, Debug, Serialize, Deserialize, Validate)]
 #[serde(rename_all = "camelCase")]
 pub struct AuthConfig {
     /// The name of the application
@@ -84,6 +93,7 @@ pub struct AuthConfig {
 
     /// Authentication related cookie configuration.
     #[serde(flatten)]
+    #[validate(nested)]
     pub auth_session: AuthSessionConfig,
 
     /// The time interval before redirecting the user from embedded pages. If not provided, no redirection occurs,
@@ -146,6 +156,7 @@ pub enum MailerConfig {
 pub struct AppConfig {
     pub db: DBConfig,
     pub name: AutoNameConfig,
+    #[validate(nested)]
     pub auth: AuthConfig,
     pub mailer: MailerConfig,
 }

@@ -1,7 +1,7 @@
 use crate::{
     app_state::AppState,
     handlers::AuthPage,
-    routes::auth::{AuthError, AuthPageRequest, AuthSession, ExternalLoginCookie, OAuth2Client},
+    routes::auth::{AuthPageRequest, AuthSession, ExternalLoginCookie, OAuth2Client},
 };
 use axum::{extract::State, Extension};
 use oauth2::{CsrfToken, PkceCodeChallenge};
@@ -42,27 +42,17 @@ pub async fn oauth2_link(
     Extension(client): Extension<Arc<OAuth2Client>>,
     auth_session: AuthSession,
     query: Result<ValidatedQuery<QueryParams>, ErrorResponse<InputError>>,
-) -> AuthPage {
-    // 1. Create request helper
+) -> Result<AuthPage, AuthPage> {
     let req = AuthPageRequest::new(&state, auth_session);
 
-    // 2. Validate query
-    let query = match req.validate_query(query) {
-        Ok(q) => q,
-        Err(page) => return page,
-    };
+    let query = req.validate_query(query)?;
+    req.validate_redirect_urls(
+        &[("redirectUrl", query.redirect_url.as_ref())],
+        query.error_url.as_ref(),
+    )?;
 
-    // 3. Validate redirect URLs
-    if let Some(page) = req.validate_redirect_urls(query.redirect_url.as_ref(), query.error_url.as_ref()) {
-        return page;
-    }
+    req.require_login(query.error_url.as_ref())?;
 
-    // 4. Verify user is logged in
-    if req.auth_session().user_session().is_none() {
-        return req.error_page(AuthError::LoginRequired, query.error_url.as_ref());
-    }
-
-    // 5. Business logic - setup OAuth2 link flow
     let key = random::hex_16(state.random());
     let (pkce_code_challenge, pkce_code_verifier) = PkceCodeChallenge::new_random_sha256();
     let (authorize_url, csrf_state) = client
@@ -84,9 +74,8 @@ pub async fn oauth2_link(
         linked_user,
     }));
 
-    // 6. Return response
     assert!(response_session.user_session().is_some());
-    state
+    Ok(state
         .auth_page_handler()
-        .redirect(response_session, Some(&authorize_url), None)
+        .redirect(response_session, Some(&authorize_url), None))
 }

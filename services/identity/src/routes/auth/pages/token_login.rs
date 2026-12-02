@@ -47,17 +47,14 @@ pub async fn token_login(
     auth_session: AuthSession,
     fingerprint: ClientFingerprint,
     site_info: SiteInfo,
-) -> AuthPage {
+) -> Result<AuthPage, AuthPage> {
     let req = AuthPageRequest::new(&state, auth_session);
 
-    let query = match req.validate_query(query) {
-        Ok(q) => q,
-        Err(page) => return page,
-    };
-
-    if let Some(page) = req.validate_redirect_urls(query.redirect_url.as_ref(), query.error_url.as_ref()) {
-        return page;
-    }
+    let query = req.validate_query(query)?;
+    req.validate_redirect_urls(
+        &[("redirectUrl", query.redirect_url.as_ref())],
+        query.error_url.as_ref(),
+    )?;
 
     let auth_session = req.into_auth_session().with_external_login(None);
 
@@ -81,9 +78,9 @@ pub async fn token_login(
     {
         Ok(success) => success,
         Err(failure) => {
-            return state
+            return Err(state
                 .auth_page_handler()
-                .error(failure.auth_session, failure.error, query.error_url.as_ref());
+                .error(failure.auth_session, failure.error, query.error_url.as_ref()));
         }
     };
 
