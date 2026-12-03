@@ -349,7 +349,6 @@ async fn create_web_app<A: WebApplication>(
     Ok((
         router
             .layer(Extension(session_store))
-            .layer(Extension(config.clone()))
             .layer(problem_service.into_layer())
             .layer(in_flight_service.create_layer())
             .layer(tower::util::option_layer(powered_by_layer))

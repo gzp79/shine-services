@@ -1,8 +1,8 @@
 use crate::{
+    app_config::AuthConfig,
     app_state::AppState,
     integration::mailer::{Email, EmailContent, EmailSender},
     models::EmailSenderError,
-    settings::IdentitySettings,
 };
 use shine_infra::language::Language;
 use tera::Tera;
@@ -10,14 +10,14 @@ use url::Url;
 
 #[derive(Clone)]
 pub struct AuthMailHandler<'a, E: EmailSender> {
-    settings: &'a IdentitySettings,
+    auth_config: &'a AuthConfig,
     mailer: &'a E,
     tera: &'a Tera,
 }
 
 impl<'a, E: EmailSender> AuthMailHandler<'a, E> {
-    pub fn new(settings: &'a IdentitySettings, mailer: &'a E, tera: &'a Tera) -> Self {
-        Self { settings, mailer, tera }
+    pub fn new(auth_config: &'a AuthConfig, mailer: &'a E, tera: &'a Tera) -> Self {
+        Self { auth_config, mailer, tera }
     }
 
     fn find_subject(&self, html: &str) -> Option<String> {
@@ -44,7 +44,7 @@ impl<'a, E: EmailSender> AuthMailHandler<'a, E> {
 
         context.insert("user", user_name);
         context.insert("link", link.as_str());
-        context.insert("app", self.settings.app_name.as_str());
+        context.insert("app", self.auth_config.app_name.as_str());
 
         let lang = lang.unwrap_or(Language::En);
         let html = self
@@ -74,7 +74,7 @@ impl<'a, E: EmailSender> AuthMailHandler<'a, E> {
         lang: Option<Language>,
     ) -> Result<(), EmailSenderError> {
         let mut redirect_url = self
-            .settings
+            .auth_config
             .link_url
             .join("email-verify")
             .map_err(|err| EmailSenderError::SendFailed(err.to_string()))?;
@@ -92,7 +92,7 @@ impl<'a, E: EmailSender> AuthMailHandler<'a, E> {
         user_name: &str,
     ) -> Result<(), EmailSenderError> {
         let mut redirect_url = self
-            .settings
+            .auth_config
             .link_url
             .join("email-verify")
             .map_err(|err| EmailSenderError::SendFailed(err.to_string()))?;
@@ -127,6 +127,6 @@ impl<'a, E: EmailSender> AuthMailHandler<'a, E> {
 
 impl AppState {
     pub fn auth_mail_handler(&self) -> AuthMailHandler<'_, impl EmailSender> {
-        AuthMailHandler::new(self.settings(), self.email_sender(), self.tera())
+        AuthMailHandler::new(self.auth_config(), self.email_sender(), self.tera())
     }
 }

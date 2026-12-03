@@ -30,8 +30,6 @@ impl FeatureConfig for BuilderConfig {
     }
 }
 
-pub type AppConfig = WebAppConfig<BuilderConfig>;
-
 pub trait AppConfigEx {
     fn ws_config(&self) -> &WsConfig;
 

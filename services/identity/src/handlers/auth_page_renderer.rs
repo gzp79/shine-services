@@ -1,7 +1,7 @@
 use crate::{
+    app_config::AuthConfig,
     app_state::AppState,
     models::{AuthError, AuthSession, AuthenticationFailure},
-    settings::IdentitySettings,
 };
 use axum::response::{Html, IntoResponse, Response};
 use shine_infra::web::responses::{Problem, ProblemConfig};
@@ -22,22 +22,26 @@ impl IntoResponse for AuthPage {
 
 /// Renders the pages of the authentication flows: it turns a session and a target (or an error) into an `AuthPage`.
 pub struct AuthPageRenderer<'a> {
-    settings: &'a IdentitySettings,
+    auth_config: &'a AuthConfig,
     problem_config: &'a ProblemConfig,
     tera: &'a Tera,
 }
 
 impl<'a> AuthPageRenderer<'a> {
-    pub fn new(settings: &'a IdentitySettings, problem_config: &'a ProblemConfig, tera: &'a Tera) -> Self {
-        Self { settings, problem_config, tera }
+    pub fn new(auth_config: &'a AuthConfig, problem_config: &'a ProblemConfig, tera: &'a Tera) -> Self {
+        Self {
+            auth_config,
+            problem_config,
+            tera,
+        }
     }
 
     fn bind_app_nme(&self, context: &mut tera::Context) {
-        context.insert("appName", &self.settings.app_name);
+        context.insert("appName", &self.auth_config.app_name);
     }
 
     fn bind_timeout(&self, context: &mut tera::Context) {
-        if let Some(page_redirect_time) = self.settings.page_redirect_time {
+        if let Some(page_redirect_time) = self.auth_config.page_redirect_time {
             context.insert("timeout", &page_redirect_time);
         } else {
             context.insert("timeout", &-1);
@@ -53,7 +57,7 @@ impl<'a> AuthPageRenderer<'a> {
         problem.log("Page Error");
         let problem = self.problem_config.transform(problem);
 
-        let mut target_url = error_url.unwrap_or(&self.settings.error_url).to_owned();
+        let mut target_url = error_url.unwrap_or(&self.auth_config.error_url).to_owned();
 
         {
             let mut query = target_url.query_pairs_mut();
@@ -74,7 +78,7 @@ impl<'a> AuthPageRenderer<'a> {
         self.bind_timeout(&mut context);
         self.bind_app_nme(&mut context);
 
-        context.insert("targetUrl", target_url.unwrap_or(&self.settings.home_url).as_str());
+        context.insert("targetUrl", target_url.unwrap_or(&self.auth_config.home_url).as_str());
 
         let problem_json = problem
             .map(|p| serde_json::to_string_pretty(&p).unwrap())
@@ -95,7 +99,7 @@ impl<'a> AuthPageRenderer<'a> {
 
 impl AppState {
     pub fn auth_page_renderer(&self) -> AuthPageRenderer<'_> {
-        AuthPageRenderer::new(self.settings(), self.problem_config(), self.tera())
+        AuthPageRenderer::new(self.auth_config(), self.problem_config(), self.tera())
     }
 }
 

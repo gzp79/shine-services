@@ -82,7 +82,7 @@ pub async fn oauth2_auth(
 
     let external_user = client
         .get_external_user_info(
-            &state.settings().app_name,
+            &state.auth_config().app_name,
             client.user_info_url.url().clone(),
             &client.provider,
             token.access_token().secret(),

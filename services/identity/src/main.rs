@@ -6,7 +6,6 @@ mod models;
 mod repositories;
 mod routes;
 mod services;
-mod settings;
 
 use self::{
     app_config::AppConfig,

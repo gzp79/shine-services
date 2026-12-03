@@ -1,11 +1,11 @@
 use crate::{
+    app_config::AuthConfig,
     app_state::AppState,
     handlers::AuthMailHandler,
     integration::mailer::EmailSender,
     models::{CreateUserError, EmailAuthError, EmailSenderError, Identity, IdentityError, TokenKind},
     repositories::identity::IdentityDb,
     services::{TokenService, UserService},
-    settings::IdentitySettings,
 };
 use shine_infra::{email::Email, language::Language, web::extracts::SiteInfo};
 use url::Url;
@@ -16,7 +16,7 @@ where
     IDB: IdentityDb,
     EMS: EmailSender,
 {
-    settings: &'a IdentitySettings,
+    auth_config: &'a AuthConfig,
     user_service: &'a UserService<IDB>,
     token_service: &'a TokenService<IDB>,
     auth_mail_handler: AuthMailHandler<'a, EMS>,
@@ -28,13 +28,13 @@ where
     EMS: EmailSender,
 {
     pub fn new(
-        settings: &'a IdentitySettings,
+        auth_config: &'a AuthConfig,
         user_service: &'a UserService<IDB>,
         token_service: &'a TokenService<IDB>,
         auth_mail_handler: AuthMailHandler<'a, EMS>,
     ) -> Self {
         Self {
-            settings,
+            auth_config,
             user_service,
             token_service,
             auth_mail_handler,
@@ -73,10 +73,10 @@ where
 
         let time_to_live = if is_registration {
             // New user - allow longer time to register
-            self.settings.token.ttl_access_token
+            self.auth_config.auth_session.ttl_access_token
         } else {
             // Existing user - standard login token TTL
-            self.settings.token.ttl_email_login_token
+            self.auth_config.auth_session.ttl_email_token
         };
 
         let (token, _token_info) = self
@@ -92,7 +92,7 @@ where
             .await?;
 
         let mut link_url = self
-            .settings
+            .auth_config
             .auth_base_url
             .join("token/login")
             .map_err(|err| EmailSenderError::SendFailed(err.to_string()))?;
@@ -139,7 +139,7 @@ where
             .ok_or(IdentityError::UserDeleted)?;
         let email = user.email.as_ref().ok_or(EmailAuthError::MissingEmail)?;
 
-        let ttl = self.settings.token.ttl_email_login_token;
+        let ttl = self.auth_config.auth_session.ttl_email_token;
 
         // Create token via TokenService - automatically deletes old email tokens (uniqueness rule)
         let (token, _token_info) = self
@@ -176,7 +176,7 @@ where
             .await?
             .ok_or(IdentityError::UserDeleted)?;
 
-        let ttl = self.settings.token.ttl_email_login_token;
+        let ttl = self.auth_config.auth_session.ttl_email_token;
 
         // Create token via TokenService - automatically deletes old email tokens (uniqueness rule)
         let (token, _token_info) = self
@@ -243,7 +243,7 @@ where
 impl AppState {
     pub fn email_auth_handler(&self) -> EmailAuthHandler<'_, impl IdentityDb, impl EmailSender> {
         EmailAuthHandler::new(
-            self.settings(),
+            self.auth_config(),
             self.user_service(),
             self.token_service(),
             self.auth_mail_handler(),

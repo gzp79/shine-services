@@ -74,7 +74,7 @@ pub async fn add_user_role(
 ) -> Result<Json<UserRoles>, ProblemResponse> {
     if let (Some(auth_key), Some(master_key_hash)) = (
         auth_key.map(|auth| auth.token().to_owned()),
-        &state.settings().super_user_api_key_hash,
+        &state.auth_config().super_user_api_key_hash,
     ) {
         tracing::trace!("Using api key");
         if !bcrypt::verify(auth_key, master_key_hash).unwrap_or(false) {
@@ -126,7 +126,7 @@ pub async fn get_user_roles(
 ) -> Result<Json<UserRoles>, ProblemResponse> {
     if let (Some(auth_key), Some(master_key_hash)) = (
         auth_key.map(|auth| auth.token().to_owned()),
-        &state.settings().super_user_api_key_hash,
+        &state.auth_config().super_user_api_key_hash,
     ) {
         tracing::trace!("Using api key");
         if !bcrypt::verify(auth_key, master_key_hash).unwrap_or(false) {
@@ -190,7 +190,7 @@ pub async fn delete_user_role(
 ) -> Result<Json<UserRoles>, ProblemResponse> {
     if let (Some(auth_key), Some(master_key)) = (
         auth_key.map(|auth| auth.token().to_owned()),
-        &state.settings().super_user_api_key_hash,
+        &state.auth_config().super_user_api_key_hash,
     ) {
         tracing::trace!("Using api key");
         if !bcrypt::verify(auth_key, master_key).unwrap_or(false) {

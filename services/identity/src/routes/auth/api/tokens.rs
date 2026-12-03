@@ -3,7 +3,7 @@ use crate::{
     models::{TokenError, TokenInfo, TokenKind},
 };
 use axum::{extract::State, Extension, Json};
-use chrono::{DateTime, Duration, Utc};
+use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 use shine_infra::{
     session::CheckedCurrentUser,
@@ -13,6 +13,7 @@ use shine_infra::{
         responses::{IntoProblemResponse, Problem, ProblemConfig, ProblemResponse},
     },
 };
+use std::time::Duration;
 use utoipa::{IntoParams, ToSchema};
 use uuid::Uuid;
 use validator::{Validate, ValidationError};
@@ -40,7 +41,7 @@ pub struct CreateTokenRequest {
     /// The expiration The maximum validity range is 10s .. 1 year, but server config
     /// may reduce the maximum value through the ttl parameters.
     #[validate(range(min = 10, max = 31_536_000))]
-    time_to_live: usize,
+    time_to_live: u64,
     /// If set to true, the token is bound to the current site
     bind_to_site: bool,
 }
@@ -121,17 +122,17 @@ pub async fn create_token(
     site_info: SiteInfo,
     ValidatedJson(params): ValidatedJson<CreateTokenRequest>,
 ) -> Result<Json<CreatedToken>, ProblemResponse> {
-    let time_to_live = Duration::seconds(params.time_to_live as i64);
+    let time_to_live = Duration::from_secs(params.time_to_live);
 
     // validate time_to_live against server config
     let max_time_to_live = match params.kind {
-        ManualTokenKind::SingleAccess => state.settings().token.ttl_single_access,
-        ManualTokenKind::Persistent => state.settings().token.ttl_api_key,
+        ManualTokenKind::SingleAccess => state.auth_config().auth_session.ttl_single_access,
+        ManualTokenKind::Persistent => state.auth_config().auth_session.ttl_api_key,
     };
     if time_to_live > max_time_to_live {
         return Err(ValidationError::new("range")
             .with_param("min", &10)
-            .with_param("max", &max_time_to_live.num_seconds())
+            .with_param("max", &max_time_to_live.as_secs())
             .with_param("value", &params.time_to_live)
             .into_constraint_error("time_to_live")
             .into_response(&problem_config));

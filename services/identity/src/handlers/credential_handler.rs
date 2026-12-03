@@ -1,4 +1,5 @@
 use crate::{
+    app_config::AuthConfig,
     app_state::AppState,
     handlers::UserSessionHandler,
     models::{AuthError, AuthSession, AuthenticationFailure, Identity, IdentityError, TokenCookie, TokenKind},
@@ -7,7 +8,6 @@ use crate::{
         session::{redis::RedisSessionDb, SessionDb},
     },
     services::{SessionService, TokenService},
-    settings::IdentitySettings,
 };
 use shine_infra::web::extracts::{ClientFingerprint, SiteInfo};
 
@@ -31,7 +31,7 @@ where
     SDB: SessionDb,
 {
     user_session_handler: UserSessionHandler<'a, IDB, SDB>,
-    settings: &'a IdentitySettings,
+    auth_config: &'a AuthConfig,
     token_service: &'a TokenService<IDB>,
     session_service: &'a SessionService<SDB>,
 }
@@ -43,13 +43,13 @@ where
 {
     pub fn new(
         user_session_handler: UserSessionHandler<'a, IDB, SDB>,
-        settings: &'a IdentitySettings,
+        auth_config: &'a AuthConfig,
         token_service: &'a TokenService<IDB>,
         session_service: &'a SessionService<SDB>,
     ) -> Self {
         Self {
             user_session_handler,
-            settings,
+            auth_config,
             token_service,
             session_service,
         }
@@ -88,7 +88,7 @@ where
                     .create_with_retry(
                         identity.id,
                         TokenKind::Access,
-                        &self.settings.token.ttl_access_token,
+                        &self.auth_config.auth_session.ttl_access_token,
                         Some(fingerprint),
                         None,
                         site_info,
@@ -170,7 +170,7 @@ impl AppState {
     pub fn credential_handler(&self) -> CredentialHandler<'_, PgIdentityDb, RedisSessionDb> {
         CredentialHandler::new(
             self.user_session_handler(),
-            self.settings(),
+            self.auth_config(),
             self.token_service(),
             self.session_service(),
         )

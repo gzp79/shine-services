@@ -2,12 +2,12 @@ use crate::{
     models::{Identity, IdentityError, TokenError, TokenInfo, TokenKind},
     repositories::identity::{IdentityDb, Tokens},
 };
-use chrono::Duration;
 use ring::digest;
 use shine_infra::{
     telemetry::secret_tag,
     web::extracts::{ClientFingerprint, SiteInfo},
 };
+use std::time::Duration;
 use uuid::Uuid;
 
 pub struct TokenService<DB: IdentityDb> {
@@ -83,6 +83,8 @@ impl<DB: IdentityDb> TokenService<DB> {
         site_info: &SiteInfo,
     ) -> Result<(String, TokenInfo), TokenError> {
         const MAX_RETRY_COUNT: usize = 10;
+
+        let ttl = &chrono::Duration::from_std(*ttl).expect("token ttl is validated to fit");
 
         let mut retry_count = 0;
         loop {

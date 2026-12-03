@@ -1,5 +1,5 @@
 use crate::{
-    app_config::{AppConfig, AppConfigEx},
+    app_config::AppConfigEx,
     app_state::AppState,
     models::messages::{
         CommandFailure, DisconnectReason, HubMessage, PingEvent, StreamMessage, SubscribeFailure, TopicKey,
@@ -87,13 +87,13 @@ const MAX_WS_MESSAGE_BYTES: usize = 2 * MAX_COMMAND_BYTES;
 )]
 pub async fn connect(
     State(state): State<AppState>,
-    Extension(config): Extension<AppConfig>,
     Extension(problem_config): Extension<ProblemConfig>,
     TargetHost(target_host): TargetHost,
     Origin(origin): Origin,
     user: CheckedCurrentUser,
     ws: WebSocketUpgrade,
 ) -> Result<impl IntoResponse, ProblemResponse> {
+    let config = state.config();
     if !config.is_allowed_host(target_host.as_str()) {
         hub_metrics().connect_rejected("host");
         return Err(Problem::forbidden()
@@ -125,18 +125,9 @@ pub async fn connect(
     let ws = ws
         .max_message_size(MAX_WS_MESSAGE_BYTES)
         .max_frame_size(MAX_WS_MESSAGE_BYTES);
-    Ok(ws.on_upgrade(move |socket| {
-        let ws_config = config.ws_config();
-        handle_socket(
-            socket,
-            user,
-            hub_service,
-            span_context,
-            ws_config.timeouts,
-            ws_config.limits,
-            permit,
-        )
-    }))
+    let ws_config = config.ws_config();
+    let (timeouts, limits) = (ws_config.timeouts, ws_config.limits);
+    Ok(ws.on_upgrade(move |socket| handle_socket(socket, user, hub_service, span_context, timeouts, limits, permit)))
 }
 
 fn event_to_wire_message(message: HubMessage) -> Option<WSMessageResponse> {

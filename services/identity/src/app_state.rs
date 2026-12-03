@@ -1,25 +1,23 @@
 use crate::{
-    app_config::{AppConfig, IdEncoderConfig, MailerConfig},
+    app_config::{AppConfig, AuthConfig, IdEncoderConfig, MailerConfig},
     integration::{mailer::smtp::SmtpEmailSender, CaptchaValidator},
     models::events::identity::IdentityTopic,
     repositories::{identity::pg::PgIdentityDb, session::redis::RedisSessionDb},
     services::{CsrfService, LinkService, PermissionService, RoleService, SessionService, TokenService, UserService},
-    settings::{IdentitySettings, TokenSettings},
 };
 use anyhow::{anyhow, Error as AnyError};
-use chrono::Duration;
 use ring::rand::SystemRandom;
 use shine_infra::{
     crypto::{HarshIdEncoder, IdEncoder, OptimusIdEncoder, PrefixedIdEncoder},
     db::{postgres::PgConnectionPool, redis::RedisConnectionPool},
     sync::TopicBus,
-    web::{compile_anchored, responses::ProblemConfig, WebAppConfig},
+    web::{responses::ProblemConfig, WebAppConfig},
 };
 use std::sync::Arc;
 use tera::Tera;
 
 struct Inner {
-    settings: IdentitySettings,
+    config: WebAppConfig<AppConfig>,
     problem_config: ProblemConfig,
     random: SystemRandom,
     tera: Tera,
@@ -47,36 +45,6 @@ impl AppState {
         let config_auth = &config.feature().auth;
         let config_db = &config.feature().db;
         let config_user_name = &config.feature().name;
-
-        let settings = {
-            let allowed_redirect_urls = config_auth
-                .allowed_redirect_urls
-                .iter()
-                .map(|r| compile_anchored(r).map_err(|e| anyhow!("allowed_redirect_urls config error: {e}")))
-                .collect::<Result<Vec<_>, _>>()?;
-            if allowed_redirect_urls.is_empty() {
-                return Err(anyhow!("allowed_redirect_urls is empty"));
-            }
-
-            IdentitySettings {
-                app_name: config_auth.app_name.clone(),
-                home_url: config_auth.home_url.clone(),
-                auth_base_url: config_auth.auth_base_url.clone(),
-                link_url: config_auth.link_url.clone(),
-                error_url: config_auth.error_url.clone(),
-                token: TokenSettings {
-                    ttl_access_token: Duration::seconds(i64::try_from(config_auth.auth_session.ttl_access_token)?),
-                    ttl_single_access: Duration::seconds(i64::try_from(config_auth.auth_session.ttl_single_access)?),
-                    ttl_api_key: Duration::seconds(i64::try_from(config_auth.auth_session.ttl_api_key)?),
-                    ttl_email_login_token: Duration::seconds(i64::try_from(config_auth.auth_session.ttl_email_token)?),
-                },
-                allowed_redirect_urls,
-                allowed_origins: config.service().allowed_origins.clone(),
-                external_providers: config_auth.collect_providers(),
-                page_redirect_time: config_auth.page_redirect_time,
-                super_user_api_key_hash: config_auth.super_user_api_key_hash.clone(),
-            }
-        };
 
         let problem_config = ProblemConfig::new(config.service().full_problem_response);
 
@@ -145,7 +113,7 @@ impl AppState {
         let link_service = LinkService::new(identity_db, Arc::clone(&events));
 
         Ok(Self(Arc::new(Inner {
-            settings,
+            config: config.clone(),
             problem_config,
             random: SystemRandom::new(),
             tera,
@@ -162,8 +130,12 @@ impl AppState {
         })))
     }
 
-    pub fn settings(&self) -> &IdentitySettings {
-        &self.0.settings
+    pub fn config(&self) -> &WebAppConfig<AppConfig> {
+        &self.0.config
+    }
+
+    pub fn auth_config(&self) -> &AuthConfig {
+        &self.0.config.feature().auth
     }
 
     pub fn problem_config(&self) -> &ProblemConfig {

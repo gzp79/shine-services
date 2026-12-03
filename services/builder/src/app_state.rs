@@ -17,6 +17,7 @@ use std::sync::Arc;
 const STREAM_INBOX_TTL_SECONDS: u64 = 60 * 60;
 
 struct Inner {
+    config: WebAppConfig<BuilderConfig>,
     hub_service: HubService,
 }
 
@@ -53,7 +54,14 @@ impl AppState {
             .build()
             .await?;
 
-        Ok(Self(Arc::new(Inner { hub_service })))
+        Ok(Self(Arc::new(Inner {
+            config: config.clone(),
+            hub_service,
+        })))
+    }
+
+    pub fn config(&self) -> &WebAppConfig<BuilderConfig> {
+        &self.0.config
     }
 
     pub fn hub_service(&self) -> &HubService {

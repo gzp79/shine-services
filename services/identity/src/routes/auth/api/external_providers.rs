@@ -18,6 +18,6 @@ pub struct AuthProviders {
     )
 )]
 pub async fn list_external_providers(State(state): State<AppState>) -> Json<AuthProviders> {
-    let providers = state.settings().external_providers.clone();
+    let providers = state.auth_config().collect_providers();
     Json(AuthProviders { providers })
 }

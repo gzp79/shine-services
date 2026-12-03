@@ -51,7 +51,7 @@ impl<'a> AuthPageRequest<'a> {
     #[allow(clippy::result_large_err)]
     pub fn validate_origin(&self, headers: &HeaderMap) -> Result<(), AuthPage> {
         let origin = headers.get(header::ORIGIN);
-        if is_allowed_origin_header(&self.state.settings().allowed_origins, origin) {
+        if is_allowed_origin_header(&self.state.config().service().allowed_origins, origin) {
             return Ok(());
         }
 
@@ -73,7 +73,7 @@ impl<'a> AuthPageRequest<'a> {
 
         if self
             .state
-            .settings()
+            .auth_config()
             .allowed_redirect_urls
             .iter()
             .any(|r| r.is_match(redirect_url.as_str().as_bytes()))
