@@ -1,7 +1,8 @@
 use crate::{
     app_state::AppState,
     handlers::{IdentitySearchQuery, MAX_SEARCH_RESULT_COUNT},
-    models::{permissions, IdentityKind, IdentityPermissions},
+    models::IdentityKind,
+    services::permissions,
 };
 use axum::{extract::State, Extension, Json};
 use chrono::{DateTime, Utc};
@@ -70,7 +71,9 @@ pub async fn search_identity(
     ValidatedQuery(query): ValidatedQuery<QueryParams>,
     user: CheckedCurrentUser,
 ) -> Result<Json<IdentitySearchPage>, ProblemResponse> {
-    user.identity_permissions()
+    state
+        .permission_service()
+        .get_permissions(&user)
         .check(permissions::READ_ANY_IDENTITY)
         .map_err(|err| err.into_response(&problem_config))?;
 

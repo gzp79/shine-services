@@ -3,7 +3,7 @@ use crate::{
     integration::{mailer::smtp::SmtpEmailSender, CaptchaValidator},
     models::events::identity::IdentityTopic,
     repositories::{identity::pg::PgIdentityDb, session::redis::RedisSessionDb},
-    services::{CsrfService, LinkService, RoleService, SessionService, TokenService, UserService},
+    services::{CsrfService, LinkService, PermissionService, RoleService, SessionService, TokenService, UserService},
     settings::{IdentitySettings, TokenSettings},
 };
 use anyhow::{anyhow, Error as AnyError};
@@ -25,6 +25,7 @@ struct Inner {
     tera: Tera,
     captcha_validator: CaptchaValidator,
     csrf_service: CsrfService,
+    permission_service: PermissionService,
     session_service: SessionService<RedisSessionDb>,
     email_sender: SmtpEmailSender,
     events: Arc<TopicBus<IdentityTopic>>,
@@ -150,6 +151,7 @@ impl AppState {
             tera,
             captcha_validator,
             csrf_service,
+            permission_service: PermissionService::new(),
             session_service,
             email_sender,
             events,
@@ -178,6 +180,10 @@ impl AppState {
 
     pub fn csrf_service(&self) -> &CsrfService {
         &self.0.csrf_service
+    }
+
+    pub fn permission_service(&self) -> &PermissionService {
+        &self.0.permission_service
     }
 
     pub fn session_service(&self) -> &SessionService<RedisSessionDb> {

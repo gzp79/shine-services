@@ -1,7 +1,4 @@
-use crate::{
-    app_state::AppState,
-    models::{permissions, IdentityPermissions},
-};
+use crate::{app_state::AppState, services::permissions};
 use axum::{extract::State, Extension, Json};
 use axum_extra::{
     headers::{authorization::Bearer, Authorization},
@@ -87,7 +84,9 @@ pub async fn add_user_role(
         }
     } else {
         tracing::trace!("Using cookie");
-        user.identity_permissions()
+        state
+            .permission_service()
+            .get_permissions(&user)
             .check(permissions::UPDATE_ANY_USER_ROLE)
             .map_err(|err| err.into_response(&problem_config))?;
     }
@@ -137,7 +136,9 @@ pub async fn get_user_roles(
         }
     } else {
         tracing::trace!("Using cookie");
-        user.identity_permissions()
+        state
+            .permission_service()
+            .get_permissions(&user)
             .check(permissions::READ_ANY_USER_ROLE)
             .map_err(|err| err.into_response(&problem_config))?;
     }
@@ -199,7 +200,9 @@ pub async fn delete_user_role(
         }
     } else {
         tracing::trace!("Using cookie");
-        user.identity_permissions()
+        state
+            .permission_service()
+            .get_permissions(&user)
             .check(permissions::UPDATE_ANY_USER_ROLE)
             .map_err(|err| err.into_response(&problem_config))?;
     }

@@ -54,10 +54,10 @@ however heavy.
 
 - Both builds compile without warnings: no `allow(dead_code)` to hide an unused item. Test-only code is moved to a
   `_test.rs` or gated; dead code is deleted.
-- One `use crate::{...}` block per file. A `#[cfg(test)]` import is its own statement (an attribute cannot go on a
-  leaf of a use tree).
-- `use super::...` only in test files (`*_test.rs`, `#[cfg(test)] mod tests`, `tests/`). Non-test code uses
-  absolute `crate::` paths.
+- A `#[cfg(test)]` import is its own statement (an attribute cannot go on a leaf of a use tree).
+- `use super::...` is allowed in test files (`*_test.rs`, `#[cfg(test)] mod tests`, `tests/`), where a child module
+  needs its parent's private items. The import rules of the non-test code (one `crate` block, merged prefixes, no
+  `super`) are in the `service-architecture` skill, "Imports".
 
 ## Check
 

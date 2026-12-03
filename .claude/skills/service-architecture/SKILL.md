@@ -40,7 +40,9 @@ snapshot in Redis that another service reads). Once it exists, change it only co
   layers) is a model only if all the errors it wraps are models too.
 - **Single-endpoint shapes are not models.** Query and form parameters, request bodies and responses used by one route
   stay in that route's file; they are that endpoint's wire contract and may contain models.
-- Rule of thumb: used by a service, a handler or two routes → model; used by one route only → route-local.
+- Rule of thumb: used by a service, a handler or a repository, or wrapped by such a shared type → model. Used by routes
+  only → not a model: a type of the route's own file, or a service when it is logic (for example the mapping of roles
+  to permissions is a service, not a model).
 
 ## Config naming convention
 
@@ -223,6 +225,16 @@ Dependencies point down only: routes → handlers → services → repositories,
 session state, the `Result` extension trait) or in `models/` (the error enums, which already carry their
 `From<_> for Problem` mapping). Only the per-request helper that works on HTTP extractor types (the validation gates over
 the query, form and headers) stays in `routes/`; it reaches the shared types through a small trait in `handlers/`.
+
+## Imports
+
+- One `use crate::{...}` block per file, not a `use crate::a::b;` followed by `use crate::{...}`. An import under
+  `#[cfg(test)]` is the exception, it is its own statement.
+- Imports that share a prefix are merged into one use tree (`axum_extra::{headers::{...}, typed_header::{...}}`), not
+  written as two statements. This holds inside the `crate` block as well
+  (`repositories::identity::{pg::{A, B}, C}`, not two `repositories::identity::...` entries).
+- No `use super::...` outside test files: non-test code uses the absolute `crate::` path. Exception: in a `mod.rs` and
+  in `main.rs` (the module root) `use self::{...}` of the child modules is fine and preferred.
 
 ## Span fields
 

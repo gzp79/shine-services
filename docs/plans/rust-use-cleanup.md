@@ -6,7 +6,8 @@ Status: plan only, no code changed. Found while restructuring the builder tests;
 
 - A non-test file does not import with `use super::...`. It uses the absolute `crate::` path. `use super::*` and
   `use super::...` stay allowed in test files (`*_test.rs`, `#[cfg(test)] mod tests`, `tests/`), where a child module
-  needs its parent's private items.
+  needs its parent's private items. Exception: in a `mod.rs` and in `main.rs` `use self::{...}` of the child modules is
+  fine and preferred.
 - One `use crate::{...}` block per file, not a `use crate::a::b;` followed by `use crate::{...}`.
   Exception: an import under `#[cfg(test)]` is its own statement, because an attribute cannot go on a leaf of a use
   tree.

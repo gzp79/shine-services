@@ -1,5 +1,6 @@
 use shine_infra::session::{roles, CorePermissions, CurrentUser, PermissionSet};
 
+/// The permissions of the identity service.
 pub mod permissions {
     /// Allow to query the general information of an identity
     pub const READ_ANY_IDENTITY: &str = "ReadAnyIdentity";
@@ -11,15 +12,20 @@ pub mod permissions {
     pub const PURGE_GUEST_USERS: &str = "PurgeGuestUsers";
 }
 
-pub trait IdentityPermissions {
-    fn identity_permissions(&self) -> PermissionSet;
-}
+/// Maps the roles of a user to the permissions of the identity service.
+#[derive(Default)]
+pub struct PermissionService;
 
-impl IdentityPermissions for CurrentUser {
-    fn identity_permissions(&self) -> PermissionSet {
-        let mut permission = self.core_permissions();
+impl PermissionService {
+    pub fn new() -> Self {
+        Self
+    }
 
-        for role in &self.roles {
+    /// The permissions of the user: the core permissions of all the services plus the ones of the identity service.
+    pub fn get_permissions(&self, user: &CurrentUser) -> PermissionSet {
+        let mut permission = user.core_permissions();
+
+        for role in &user.roles {
             match role.as_str() {
                 roles::SUPER_ADMIN => {
                     permission.add(permissions::READ_ANY_IDENTITY);
@@ -38,3 +44,7 @@ impl IdentityPermissions for CurrentUser {
         permission
     }
 }
+
+#[cfg(test)]
+#[path = "./permission_service_test.rs"]
+mod permission_service_test;
