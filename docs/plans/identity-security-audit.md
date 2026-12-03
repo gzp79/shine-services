@@ -4,7 +4,7 @@ Non-SDP investigation notes. Not kept in sync with the code.
 
 Fresh audit of `services/identity`: HTTP routes, auth handlers, services, PostgreSQL/Redis repositories, SQL migrations, the identity-specific OAuth2/OIDC/CAPTCHA/SMTP integrations, and directly used local `shine-infra` session-cookie extraction, permission, event-bus, web and DB-pool code. No Git commands were used. No repository documentation was used other than `docs/plans/builder-security-audit.md`, read only to match this report's format. No network, live system, install, build, clippy, or test was run.
 
-**Status:** `NEEDS ATTENTION`. Five confirmed findings: two Medium and three Low. This is not a statement that the service is secure; see [Limitations](#limitations).
+**Status:** `NEEDS ATTENTION`. Four confirmed findings: two Medium and two Low. This is not a statement that the service is secure; see [Limitations](#limitations).
 
 **Line numbers** are pointers into the current code tree and may drift.
 
@@ -16,7 +16,6 @@ Fresh audit of `services/identity`: HTTP routes, auth handlers, services, Postgr
 | I2 | Low | authorization / concurrency | Revoked roles can remain effective, until the next refresh or the session end, in a stale Redis session snapshot after event failure or role-change-vs-login race |
 | I4 | Medium | resource use / persistence | Expired token rows accumulate without bound and an authenticated endpoint returns the full list |
 | I5 | Low | resource use / authentication | Supplying an Authorization header to role APIs triggers a costly bcrypt check before permissions are decided |
-| I6 | Low | configuration / cookies | The startup check that the auth host shares the cookie domain is a plain suffix match, and the cookie domain is the last two labels of the home host |
 
 **Session model** (see [Session](../services/identity/session.md)): sessions are written only by atomic scripts and only refresh extends them (by `service.sessionTtl`, 2100 s, never past `ttlSessionMax` from creation). Refresh reconciles roles and flags with PostgreSQL and removes the sessions of a deleted identity. I1 and I2 are what remains: a stale or deleted-identity session authenticates until its expiry or next refresh (at most `sessionTtl`), and event failures are only logged. Closing the window needs an invalidation barrier (a per-user version or tombstone checked by the create script and the reader).
 
@@ -96,19 +95,11 @@ The add/get/delete role routes accept an optional Bearer header and, when the ma
 
 ---
 
-## Configuration
+## Follow-ups (not findings)
 
-### I6. The cookie domain check is a loose suffix match (Low)
+Notes from the move of the identity settings into the config (`app_config.rs`). They are not counted in the status above.
 
-**Where:** `services/identity/src/routes/auth/auth_session_meta.rs`, `AuthSessionMeta::from_config` (the `ends_with` check and the cookie domain derivation). The code is older than the session refactor, it was `AuthSession` before.
-
-The session cookie is set for the "common domain" of the application: the last two labels of the host of `homeUrl`. At startup the service checks that the host of `authBaseUrl` belongs to it with `auth_domain.ends_with(&domain)`. That is a plain string suffix, not a label boundary: with the common domain `example.com` the host `auth.notexample.com` passes. The two-label rule is also wrong for multi-label public suffixes (`co.uk`: the cookie domain would be `co.uk`, which browsers reject).
-
-**Impact:** Only a misconfiguration is let through, and both values are operator-controlled and read once at startup. A mismatching `Domain` cookie attribute is rejected by the browser, so the practical effect is cookies that never stick, not an authentication bypass. It matters if the check is ever relied on as a control, for example with a configuration that is built from less trusted input.
-
-**Guards checked:** Both inputs come from the service configuration, no request data reaches the check. The cookies are `Secure`, `HttpOnly` and signed whatever the domain is.
-
-**Fix:** Compare on a label boundary after lowercasing both sides (`auth_domain == domain || auth_domain.ends_with(&format!(".{domain}"))`). Derive the registrable domain with the Public Suffix List, or take the cookie domain from the configuration explicitly, if multi-label suffixes have to be supported.
+- **`validator` limit.** Field-level validators of the `validator` derive (including `custom`) put the field value into the error, so the field type must be `Serialize`. `Vec<Regex>` is not, which is why `allowedRedirectUrls` being non-empty is checked by the struct-level `AuthConfig::validate_auth_config`. `garde` (0.23, active) appears not to have the limit, but switching means changing the shared validated extractors, the error mapping and every config derive. Only worth a spike if more such checks appear; `validify` and `validr` are not maintained.
 
 ---
 

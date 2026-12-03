@@ -27,11 +27,7 @@ impl AuthSessionMeta {
 
         let home_url = &config_auth.home_url;
         let home_domain = home_url.domain().ok_or(AuthSessionConfigError::MissingHomeDomain)?;
-        let domain = {
-            let mut parts = home_domain.split('.').rev().take(2).collect::<Vec<_>>();
-            parts.reverse();
-            parts.join(".")
-        };
+        let domain = cookie_domain(home_domain)?;
 
         let auth_base = &config_auth.auth_base_url;
         let auth_domain = auth_base
@@ -39,7 +35,7 @@ impl AuthSessionMeta {
             .ok_or(AuthSessionConfigError::MissingDomain)?
             .to_string();
         let auth_path = auth_base.path().to_string();
-        if !auth_domain.ends_with(&domain) {
+        if !is_in_domain(&auth_domain, &domain) {
             tracing::error!("Non-matching domains, home:{home_domain}, auth: {auth_domain}, common:{domain}");
             return Err(AuthSessionConfigError::InvalidApiDomain);
         }
@@ -56,6 +52,21 @@ impl AuthSessionMeta {
     }
 }
 
+/// The domain the session cookie is set for aware of the public suffix list
+/// (`example.co.uk` for `www.example.co.uk`, not `co.uk`).
+fn cookie_domain(host: &str) -> Result<String, AuthSessionConfigError> {
+    psl::domain_str(host)
+        .map(str::to_string)
+        .ok_or(AuthSessionConfigError::MissingHomeDomain)
+}
+
+/// Whether `host` is `domain` itself or one of its subdomains, compared on a label boundary and case-insensitively.
+fn is_in_domain(host: &str, domain: &str) -> bool {
+    let host = host.to_ascii_lowercase();
+    let domain = domain.to_ascii_lowercase();
+    host == domain || host.strip_suffix(&domain).is_some_and(|prefix| prefix.ends_with('.'))
+}
+
 fn cookie_scope(secret: &str, domain: String, path: String) -> Result<CookieScope, AuthSessionConfigError> {
     let key = B64
         .decode(secret)
@@ -63,3 +74,7 @@ fn cookie_scope(secret: &str, domain: String, path: String) -> Result<CookieScop
     let secret = Key::try_from(&key[..]).map_err(|err| AuthSessionConfigError::InvalidSecret(format!("{err}")))?;
     Ok(CookieScope { secret, domain, path })
 }
+
+#[cfg(test)]
+#[path = "auth_session_meta_test.rs"]
+mod auth_session_meta_test;
