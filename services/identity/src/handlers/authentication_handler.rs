@@ -1,7 +1,10 @@
 use crate::{
     app_state::AppState,
-    handlers::{AuthSession, CredentialHandler},
-    models::{AuthError, Identity, IdentityError, TokenInfo, TokenKind},
+    handlers::CredentialHandler,
+    models::{
+        AuthError, AuthSession, AuthenticationFailure, AuthenticationSuccess, Identity, IdentityError, TokenInfo,
+        TokenKind,
+    },
     repositories::{
         identity::{pg::PgIdentityDb, IdentityDb},
         session::{redis::RedisSessionDb, SessionDb},
@@ -13,20 +16,6 @@ use axum_extra::{
     typed_header::{TypedHeader, TypedHeaderRejectionReason},
 };
 use shine_infra::web::extracts::ClientFingerprint;
-
-/// Result of a successful authentication attempt
-pub struct AuthenticationSuccess {
-    pub identity: Identity,
-    pub create_access_token: bool,
-    pub auth_session: AuthSession,
-    pub rotated_token: Option<String>,
-}
-
-/// Result of a failed authentication attempt
-pub struct AuthenticationFailure {
-    pub error: AuthError,
-    pub auth_session: AuthSession,
-}
 
 /// Handler for authentication operations
 ///

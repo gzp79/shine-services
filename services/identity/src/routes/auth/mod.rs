@@ -1,5 +1,6 @@
 mod auth_page_request;
 mod auth_router;
+mod auth_session_meta;
 mod oauth2_client;
 mod oidc_client;
 

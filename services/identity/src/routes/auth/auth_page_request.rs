@@ -1,7 +1,7 @@
 use crate::{
     app_state::AppState,
-    handlers::{AuthPage, AuthSession, PageErrors},
-    models::AuthError,
+    handlers::{AuthPage, PageErrors},
+    models::{AuthError, AuthSession},
     services::CsrfPurpose,
 };
 use axum::http::{header, HeaderMap};

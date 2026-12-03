@@ -1,4 +1,6 @@
 mod auth_error;
+mod auth_session;
+mod authentication_result;
 mod captcha_error;
 mod create_user_error;
 mod email_auth_error;
@@ -18,6 +20,8 @@ pub mod events;
 
 pub use self::{
     auth_error::{AuthError, ExternalLoginError},
+    auth_session::{AuthSession, AuthSessionMeta, CookieScope, ExternalLoginCookie, TokenCookie},
+    authentication_result::{AuthenticationFailure, AuthenticationSuccess},
     captcha_error::CaptchaError,
     create_user_error::CreateUserError,
     email_auth_error::EmailAuthError,

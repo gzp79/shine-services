@@ -2,9 +2,9 @@ use crate::{
     app_state::AppState,
     handlers::{
         credential_handler::{CredentialHandler, TokenIssuance},
-        AuthPage, AuthPageRenderer, AuthSession, FailureResultExt, PageResultExt,
+        AuthPage, AuthPageRenderer, FailureResultExt, PageResultExt,
     },
-    models::{AuthError, CreateUserError, ExternalUserInfo, IdentityError},
+    models::{AuthError, AuthSession, CreateUserError, ExternalUserInfo, IdentityError},
     repositories::{
         identity::{pg::PgIdentityDb, IdentityDb},
         session::{redis::RedisSessionDb, SessionDb},

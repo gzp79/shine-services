@@ -1,7 +1,7 @@
 use crate::{
     app_state::AppState,
-    handlers::{AuthPage, AuthSession, PageResultExt},
-    models::AuthError,
+    handlers::{AuthPage, PageResultExt},
+    models::{AuthError, AuthSession},
     routes::auth::AuthPageRequest,
     services::CsrfPurpose,
 };

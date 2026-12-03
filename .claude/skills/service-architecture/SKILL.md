@@ -222,8 +222,10 @@ on `Result` (`risky_call().await.or_page(&req)?`) instead of a `match` with an e
 
 Dependencies point down only: routes → handlers → services → repositories, and nothing below `routes` imports from
 `routes`. Types that both routes and handlers use therefore live in `handlers/` (the response type, its renderer, the
-session state, the `Result` extension trait) or in `models/` (the error enums, which already carry their
-`From<_> for Problem` mapping). Only the per-request helper that works on HTTP extractor types (the validation gates over
+`Result` extension traits) or in `models/` (the error enums, which already carry their `From<_> for Problem` mapping,
+and the per-request session state with its cookie wire format and the results of the authentication flows). A model
+never reads the configuration: whatever it needs from it comes in as plain values (for example the cookie scopes), and
+the code that reads the configuration lives in the routes. Only the per-request helper that works on HTTP extractor types (the validation gates over
 the query, form and headers) stays in `routes/`; it reaches the shared types through a small trait in `handlers/`.
 
 ## Imports

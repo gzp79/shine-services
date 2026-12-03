@@ -1,7 +1,7 @@
 use crate::{
     app_state::AppState,
-    handlers::{AuthPage, AuthSession, ExternalLoginCookie, PageResultExt},
-    models::ExternalLoginError,
+    handlers::{AuthPage, PageResultExt},
+    models::{AuthSession, ExternalLoginCookie, ExternalLoginError},
     routes::auth::{AuthPageRequest, OIDCClient, OIDCUserInfoExtractor},
 };
 use axum::{extract::State, Extension};

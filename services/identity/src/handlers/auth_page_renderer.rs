@@ -1,7 +1,6 @@
 use crate::{
     app_state::AppState,
-    handlers::{AuthSession, AuthenticationFailure},
-    models::AuthError,
+    models::{AuthError, AuthSession, AuthenticationFailure},
     settings::IdentitySettings,
 };
 use axum::response::{Html, IntoResponse, Response};

@@ -1,4 +1,3 @@
-use crate::app_config::AppConfig;
 use axum::{
     extract::FromRequestParts,
     http::request::Parts,
@@ -16,10 +15,8 @@ use serde::{Deserialize, Serialize};
 use shine_infra::{
     session::{CheckedCurrentUser, CurrentUser, SessionCookie},
     telemetry::{record_user_id, RequestSpan},
-    web::WebAppConfig,
 };
 use std::{convert::Infallible, sync::Arc};
-use thiserror::Error as ThisError;
 use time::{Duration, OffsetDateTime};
 use tracing::Span;
 use url::Url;
@@ -61,16 +58,12 @@ pub struct TokenCookie {
     pub revoked_token: Option<String>,
 }
 
-#[derive(Debug, ThisError)]
-pub enum AuthSessionError {
-    #[error("Missing or invalid domain for application home")]
-    MissingHomeDomain,
-    #[error("Invalid session secret: {0}")]
-    InvalidSecret(String),
-    #[error("Missing domain for auth scope")]
-    MissingDomain,
-    #[error("Auth and web should have the same domain (without subdomains)")]
-    InvalidApiDomain,
+/// The part of the settings of an auth cookie that comes from the configuration.
+#[derive(Clone)]
+pub struct CookieScope {
+    pub secret: Key,
+    pub domain: String,
+    pub path: String,
 }
 
 #[derive(Clone)]
@@ -82,6 +75,18 @@ struct CookieSettings {
     same_site: SameSite,
 }
 
+impl CookieSettings {
+    fn new(name: &str, scope: CookieScope, same_site: SameSite) -> Self {
+        Self {
+            name: name.to_string(),
+            secret: scope.secret,
+            domain: scope.domain,
+            path: scope.path,
+            same_site,
+        }
+    }
+}
+
 /// Layer to configure auth related cookie.
 #[derive(Clone)]
 pub struct AuthSessionMeta {
@@ -91,73 +96,13 @@ pub struct AuthSessionMeta {
 }
 
 impl AuthSessionMeta {
-    pub fn new(config: &WebAppConfig<AppConfig>) -> Result<Self, AuthSessionError> {
-        let config_auth = &config.feature().auth;
-        let config_auth_session = &config_auth.auth_session;
-
-        let home_url = &config_auth.home_url;
-        let home_domain = home_url.domain().ok_or(AuthSessionError::MissingHomeDomain)?;
-        let domain = {
-            let mut parts = home_domain.split('.').rev().take(2).collect::<Vec<_>>();
-            parts.reverse();
-            parts.join(".")
-        };
-
-        let auth_base = &config_auth.auth_base_url;
-        let auth_domain = auth_base.domain().ok_or(AuthSessionError::MissingDomain)?.to_string();
-        let auth_path = auth_base.path().to_string();
-        if !auth_domain.ends_with(&domain) {
-            tracing::error!("Non-matching domains, home:{home_domain}, auth: {auth_domain}, common:{domain}");
-            return Err(AuthSessionError::InvalidApiDomain);
+    /// The name and the `SameSite` policy of the cookies are fixed here, the scopes come from the configuration.
+    pub fn new(session: CookieScope, external_login: CookieScope, token: CookieScope) -> Self {
+        Self {
+            session_settings: CookieSettings::new("sid", session, SameSite::Lax),
+            external_login_cookie_settings: CookieSettings::new("eid", external_login, SameSite::Lax),
+            token_cookie_settings: CookieSettings::new("tid", token, SameSite::Strict),
         }
-
-        let token_cookie_settings = {
-            let key = B64
-                .decode(&config_auth_session.token_cookie_secret)
-                .map_err(|err| AuthSessionError::InvalidSecret(format!("{err}")))?;
-            let secret = Key::try_from(&key[..]).map_err(|err| AuthSessionError::InvalidSecret(format!("{err}")))?;
-            CookieSettings {
-                name: "tid".to_string(),
-                secret,
-                domain: auth_domain.clone(),
-                path: auth_path.clone(),
-                same_site: SameSite::Strict,
-            }
-        };
-
-        let session_settings = {
-            let key = B64
-                .decode(&config.service().session_secret)
-                .map_err(|err| AuthSessionError::InvalidSecret(format!("{err}")))?;
-            let secret = Key::try_from(&key[..]).map_err(|err| AuthSessionError::InvalidSecret(format!("{err}")))?;
-            CookieSettings {
-                name: "sid".to_string(),
-                secret,
-                domain,
-                path: "/".into(),
-                same_site: SameSite::Lax,
-            }
-        };
-
-        let external_login_cookie_settings = {
-            let key = B64
-                .decode(&config_auth_session.external_login_cookie_secret)
-                .map_err(|err| AuthSessionError::InvalidSecret(format!("{err}")))?;
-            let secret = Key::try_from(&key[..]).map_err(|err| AuthSessionError::InvalidSecret(format!("{err}")))?;
-            CookieSettings {
-                name: "eid".to_string(),
-                secret,
-                domain: auth_domain,
-                path: auth_path,
-                same_site: SameSite::Lax,
-            }
-        };
-
-        Ok(Self {
-            session_settings,
-            external_login_cookie_settings,
-            token_cookie_settings,
-        })
     }
 
     pub fn into_layer(self) -> Extension<Arc<Self>> {

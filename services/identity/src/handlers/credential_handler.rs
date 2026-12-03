@@ -1,7 +1,7 @@
 use crate::{
     app_state::AppState,
-    handlers::{AuthSession, AuthenticationFailure, TokenCookie, UserSessionHandler},
-    models::{AuthError, Identity, IdentityError, TokenKind},
+    handlers::UserSessionHandler,
+    models::{AuthError, AuthSession, AuthenticationFailure, Identity, IdentityError, TokenCookie, TokenKind},
     repositories::{
         identity::{pg::PgIdentityDb, IdentityDb},
         session::{redis::RedisSessionDb, SessionDb},

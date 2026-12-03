@@ -1,8 +1,4 @@
-use crate::{
-    app_state::AppState,
-    handlers::{AuthPage, AuthSession},
-    routes::auth::AuthPageRequest,
-};
+use crate::{app_state::AppState, handlers::AuthPage, models::AuthSession, routes::auth::AuthPageRequest};
 use axum::extract::State;
 use serde::Deserialize;
 use shine_infra::web::{

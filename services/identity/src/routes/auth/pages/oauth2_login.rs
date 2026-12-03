@@ -1,6 +1,7 @@
 use crate::{
     app_state::AppState,
-    handlers::{AuthPage, AuthSession, ExternalLoginCookie},
+    handlers::AuthPage,
+    models::{AuthSession, ExternalLoginCookie},
     routes::auth::{AuthPageRequest, OAuth2Client},
 };
 use axum::{extract::State, Extension};

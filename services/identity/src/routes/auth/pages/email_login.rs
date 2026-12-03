@@ -1,6 +1,7 @@
 use crate::{
     app_state::AppState,
-    handlers::{AuthPage, AuthSession, PageResultExt},
+    handlers::{AuthPage, PageResultExt},
+    models::AuthSession,
     routes::auth::AuthPageRequest,
 };
 use axum::extract::State;
