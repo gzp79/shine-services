@@ -1,4 +1,4 @@
-use crate::{app_config::AppConfig, app_state::AppState, models::TokenKind};
+use crate::app_config::AppConfig;
 use axum::{
     extract::FromRequestParts,
     http::request::Parts,
@@ -208,15 +208,9 @@ impl AuthSession {
         }
     }
 
-    /// Clear the session and revoke the session from the session store.
-    #[must_use]
-    pub async fn revoke_session(mut self, state: &AppState) -> Self {
-        if let Some(session) = self.session.take() {
-            if let Err(err) = state.session_service().remove(session.user_id, &session.key).await {
-                tracing::error!("Failed to revoke session for user {}: {err}", session.user_id);
-            }
-        }
-        self
+    /// Take the user session out of the auth session.
+    pub fn take_session(&mut self) -> Option<CurrentUser> {
+        self.session.take()
     }
 
     pub fn access(&self) -> Option<&TokenCookie> {
@@ -234,20 +228,9 @@ impl AuthSession {
         }
     }
 
-    /// Clear the access token and revoke the token from the token store.
-    #[must_use]
-    pub async fn revoke_access(mut self, state: &AppState) -> Self {
-        if let Some(token_cookie) = self.access.take() {
-            if let Some(revoked_token) = &token_cookie.revoked_token {
-                if let Err(err) = state.token_service().delete(TokenKind::Access, revoked_token).await {
-                    tracing::error!("Failed to revoke access token: {err}");
-                }
-            }
-            if let Err(err) = state.token_service().delete(TokenKind::Access, &token_cookie.key).await {
-                tracing::error!("Failed to revoke access token: {err}");
-            }
-        }
-        self
+    /// Take the access token out of the auth session.
+    pub fn take_access(&mut self) -> Option<TokenCookie> {
+        self.access.take()
     }
 
     #[must_use]

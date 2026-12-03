@@ -1,6 +1,6 @@
 use crate::{
     app_state::AppState,
-    handlers::{AuthPage, AuthSession, AuthenticationSuccess, TokenIssuance},
+    handlers::{AuthPage, AuthSession, AuthenticationSuccess, FailureResultExt, TokenIssuance},
     routes::auth::AuthPageRequest,
 };
 use axum::extract::State;
@@ -57,6 +57,7 @@ pub async fn token_login(
     )?;
 
     let auth_session = req.into_auth_session().with_external_login(None);
+    let page_renderer = state.auth_page_renderer();
 
     let AuthenticationSuccess {
         identity,
@@ -64,9 +65,8 @@ pub async fn token_login(
         auth_session,
         rotated_token,
     } = state
-        .auth_handler()
+        .authentication_handler()
         .authenticate_user(
-            &state,
             query.token.as_deref(),
             query.remember_me.unwrap_or(false),
             query.captcha.as_deref(),
@@ -75,11 +75,7 @@ pub async fn token_login(
             &fingerprint,
         )
         .await
-        .map_err(|failure| {
-            state
-                .auth_page_renderer()
-                .error(failure.auth_session, failure.error, query.error_url.as_ref())
-        })?;
+        .or_failure_page(&page_renderer, query.error_url.as_ref())?;
 
     let issuance = match (create_access_token, rotated_token) {
         (false, _) => TokenIssuance::Skip,
@@ -87,16 +83,11 @@ pub async fn token_login(
         (true, Some(t)) => TokenIssuance::Rotate(t),
     };
 
-    state
+    let auth_session = state
         .credential_handler()
-        .establish(
-            identity,
-            issuance,
-            auth_session,
-            &fingerprint,
-            &site_info,
-            query.redirect_url.as_ref(),
-            query.error_url.as_ref(),
-        )
+        .issue(identity, issuance, auth_session, &fingerprint, &site_info)
         .await
+        .or_failure_page(&page_renderer, query.error_url.as_ref())?;
+
+    Ok(page_renderer.redirect(auth_session, query.redirect_url.as_ref()))
 }

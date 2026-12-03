@@ -2,7 +2,7 @@ use crate::{
     app_state::AppState,
     handlers::{
         credential_handler::{CredentialHandler, TokenIssuance},
-        AuthPage, AuthPageRenderer, AuthSession, PageResultExt,
+        AuthPage, AuthPageRenderer, AuthSession, FailureResultExt, PageResultExt,
     },
     repositories::{
         identity::{pg::PgIdentityDb, IdentityDb},
@@ -65,17 +65,12 @@ where
         tracing::info!("Guest user {} registered", identity.id);
         tracing::trace!("New guest user created: {identity:#?}");
 
-        self.credential_handler
-            .establish(
-                identity,
-                TokenIssuance::Create,
-                auth_session,
-                &fingerprint,
-                site_info,
-                redirect_url,
-                error_url,
-            )
+        let auth_session = self
+            .credential_handler
+            .issue(identity, TokenIssuance::Create, auth_session, &fingerprint, site_info)
             .await
+            .or_failure_page(&self.page_renderer, error_url)?;
+        Ok(self.page_renderer.redirect(auth_session, redirect_url))
     }
 }
 

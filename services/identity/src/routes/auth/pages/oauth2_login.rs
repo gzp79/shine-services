@@ -64,11 +64,9 @@ pub async fn oauth2_login(
         .set_pkce_challenge(pkce_code_challenge)
         .url();
 
-    let response_session = req
-        .into_auth_session()
-        .revoke_session(&state)
-        .await
-        .revoke_access(&state)
+    let response_session = state
+        .credential_handler()
+        .revoke_all(req.into_auth_session())
         .await
         .with_external_login(Some(ExternalLoginCookie {
             key,

@@ -2,7 +2,7 @@ use crate::{
     app_state::AppState,
     handlers::{
         credential_handler::{CredentialHandler, TokenIssuance},
-        AuthPage, AuthPageRenderer, AuthSession, PageResultExt,
+        AuthPage, AuthPageRenderer, AuthSession, FailureResultExt, PageResultExt,
     },
     models::{AuthError, CreateUserError, ExternalUserInfo, IdentityError},
     repositories::{
@@ -137,17 +137,18 @@ where
         } else {
             TokenIssuance::Skip
         };
-        self.credential_handler
-            .establish(
+        let auth_session = self
+            .credential_handler
+            .issue(
                 identity,
                 issuance,
                 auth_session.with_external_login(None),
                 &fingerprint,
                 site_info,
-                redirect_url,
-                error_url,
             )
             .await
+            .or_failure_page(&self.page_renderer, error_url)?;
+        Ok(self.page_renderer.redirect(auth_session, redirect_url))
     }
 }
 

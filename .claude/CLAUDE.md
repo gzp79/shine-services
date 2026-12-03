@@ -12,16 +12,15 @@ Running services and tests: invoke the `/local-development` skill first.
 
 | Layer | Responsibilities | Does NOT |
 |-------|------------------|----------|
-| **Routes** | HTTP extraction, validation (AuthPageRequest), response formatting | Business logic, DB access |
-| **Handlers** | Orchestrate services (AuthHandler, ExternalLoginHandler, LoginEmailHandler), cross-cutting concerns | Direct DB/HTTP concerns |
-| **Services** | Business logic (User, Token, Link, Role, Session, Mailer) | HTTP concerns, orchestration |
-| **Repositories** | Data access (PgIdentityDb, RedisSessionDb) | Business logic, validation |
+| **Routes** | HTTP extraction, validation, response formatting | Business logic, DB access |
+| **Handlers** | Orchestrate services and other handlers into app workflows, cross-cutting concerns | Direct DB/HTTP concerns |
+| **Services** | Business logic, one unit per domain concept | HTTP concerns, orchestration |
+| **Repositories** | Data access (database and cache stores) | Business logic, validation |
 
 **Key Concepts:**
-- **Handler Composition**: Handlers encapsulate complex cross-service workflows (e.g., AuthHandler coordinates token validation, session management, and email completion)
-- **ExternalLoginHandler**: Orchestrates OAuth2/OIDC flows (login, registration, linking)
+- **Handler Composition**: Handlers encapsulate complex cross-service workflows (e.g. a login handler coordinates token validation, session management and credential issuing) and compose other handlers
 - **Dependency Injection**: AppState provides centralized access to services and handler factories, enabling testability and loose coupling
-- **Service Granularity**: Each service has single responsibility (User, Token, Link, Role, Session, Mailer) to maximize reuse and minimize coupling
+- **Service Granularity**: Each service has a single responsibility to maximize reuse and minimize coupling
 
 ## Critical Patterns
 
@@ -29,12 +28,12 @@ Running services and tests: invoke the `/local-development` skill first.
 **Goal**: Keep each layer focused on its responsibility
 - Routes extract/validate HTTP, Handlers orchestrate, Services implement logic, Repositories access data
 - **Why**: Testability, reusability, clarity about where to make changes
-- **Example**: Route validates `AuthPageRequest`, Handler calls multiple Services, Services don't know about HTTP
+- **Example**: Route validates the request, Handler calls multiple Services, Services don't know about HTTP
 
 ### Multi-Method Auth Strategy
 **Goal**: Support different auth contexts flexibly (query params, headers, cookies, sessions)
 - **Why**: Different clients (browsers, APIs, mobile) need different auth mechanisms
-- **Example**: `AuthHandler` provides 4 methods, routes choose appropriate one per endpoint
+- **Example**: one authentication handler offers a method per auth context (query token, header, cookie, session refresh), routes choose the appropriate one per endpoint
 - **Pattern**: When adding endpoints, consider which auth method fits the client's capabilities
 
 ### Validation with Early Returns

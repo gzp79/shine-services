@@ -1,4 +1,9 @@
-use crate::{app_state::AppState, handlers::AuthSession, models::AuthError, settings::IdentitySettings};
+use crate::{
+    app_state::AppState,
+    handlers::{AuthSession, AuthenticationFailure},
+    models::AuthError,
+    settings::IdentitySettings,
+};
 use axum::response::{Html, IntoResponse, Response};
 use shine_infra::web::responses::{Problem, ProblemConfig};
 use tera::Tera;
@@ -133,5 +138,18 @@ where
         error_url: Option<&Url>,
     ) -> Result<T, AuthPage> {
         self.map_err(|err| page_renderer.error(auth_session.clone(), err, error_url))
+    }
+}
+
+/// Turns the failure of an authentication or credential flow into an error page, to be used with `?`. The page
+/// carries the session the failure comes with, it is the state the client has to be answered with.
+pub trait FailureResultExt<T> {
+    #[allow(clippy::result_large_err)]
+    fn or_failure_page(self, page_renderer: &AuthPageRenderer, error_url: Option<&Url>) -> Result<T, AuthPage>;
+}
+
+impl<T> FailureResultExt<T> for Result<T, AuthenticationFailure> {
+    fn or_failure_page(self, page_renderer: &AuthPageRenderer, error_url: Option<&Url>) -> Result<T, AuthPage> {
+        self.map_err(|failure| page_renderer.error(failure.auth_session, failure.error, error_url))
     }
 }

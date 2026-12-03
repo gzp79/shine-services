@@ -1,8 +1,11 @@
 use crate::{
     app_state::AppState,
-    handlers::AuthSession,
+    handlers::{AuthSession, CredentialHandler},
     models::{AuthError, Identity, IdentityError, TokenInfo, TokenKind},
-    repositories::identity::{pg::PgIdentityDb, IdentityDb},
+    repositories::{
+        identity::{pg::PgIdentityDb, IdentityDb},
+        session::{redis::RedisSessionDb, SessionDb},
+    },
     services::{TokenService, UserService},
 };
 use axum_extra::{
@@ -29,20 +32,31 @@ pub struct AuthenticationFailure {
 ///
 /// Orchestrates authentication logic across user_service, token_service, and session management.
 /// Extracted from token_login.rs to make authentication logic reusable across routes.
-pub struct AuthHandler<'a, IDB>
+pub struct AuthenticationHandler<'a, IDB, SDB>
 where
     IDB: IdentityDb,
+    SDB: SessionDb,
 {
     token_service: &'a TokenService<IDB>,
     user_service: &'a UserService<IDB>,
+    credential_handler: CredentialHandler<'a, IDB, SDB>,
 }
 
-impl<'a, IDB> AuthHandler<'a, IDB>
+impl<'a, IDB, SDB> AuthenticationHandler<'a, IDB, SDB>
 where
     IDB: IdentityDb,
+    SDB: SessionDb,
 {
-    pub fn new(token_service: &'a TokenService<IDB>, user_service: &'a UserService<IDB>) -> Self {
-        AuthHandler { token_service, user_service }
+    pub fn new(
+        token_service: &'a TokenService<IDB>,
+        user_service: &'a UserService<IDB>,
+        credential_handler: CredentialHandler<'a, IDB, SDB>,
+    ) -> Self {
+        AuthenticationHandler {
+            token_service,
+            user_service,
+            credential_handler,
+        }
     }
 
     /// Complete email verification login flow
@@ -124,7 +138,6 @@ where
     #[tracing::instrument(level = "debug", skip_all)]
     pub async fn authenticate_with_query_token(
         &self,
-        state: &AppState,
         token: &str,
         remember_me: bool,
         captcha: Option<&str>,
@@ -140,11 +153,9 @@ where
                     tracing::debug!("Expired single access token ...");
                     return Err(AuthenticationFailure {
                         error: AuthError::TokenExpired,
-                        auth_session: auth_session
-                            .with_external_login(None)
-                            .revoke_access(state)
-                            .await
-                            .revoke_session(state)
+                        auth_session: self
+                            .credential_handler
+                            .revoke_all(auth_session.with_external_login(None))
                             .await,
                     });
                 }
@@ -158,11 +169,9 @@ where
         };
 
         tracing::debug!("Single access token flow triggered...");
-        let response_session = auth_session
-            .with_external_login(None)
-            .revoke_access(state)
-            .await
-            .revoke_session(state)
+        let response_session = self
+            .credential_handler
+            .revoke_all(auth_session.with_external_login(None))
             .await;
 
         if !token_info.kind.is_single_access() {
@@ -217,7 +226,6 @@ where
     #[tracing::instrument(level = "debug", skip_all)]
     pub async fn authenticate_with_header_token(
         &self,
-        state: &AppState,
         auth_header: TypedHeader<Authorization<Bearer>>,
         remember_me: bool,
         fingerprint: &ClientFingerprint,
@@ -266,13 +274,8 @@ where
         };
 
         tracing::debug!("Persistent token flow triggered...");
-        let response_session = auth_session
-            // the client will get a new access,
-            .revoke_access(state)
-            .await
-            // the client will get a new session
-            .revoke_session(state)
-            .await;
+        // the client will get a new access and a new session
+        let response_session = self.credential_handler.revoke_all(auth_session).await;
 
         if token_info.kind != TokenKind::Persistent {
             // it is the sign of a compromised or bogus client
@@ -328,7 +331,6 @@ where
     #[tracing::instrument(level = "debug", skip_all)]
     pub async fn authenticate_with_cookie_token(
         &self,
-        state: &AppState,
         fingerprint: &ClientFingerprint,
         auth_session: AuthSession,
     ) -> Result<AuthenticationSuccess, AuthenticationFailure> {
@@ -371,11 +373,10 @@ where
         // "old/active" token is kept alive for another round while client can confirm a successful rotation.
 
         tracing::debug!("Access token flow triggered...");
-        let response_session = auth_session
-            .with_external_login(None)
-            // only clear, but don't revoke the access token, it will be revoked after the new token is acknowledged
-            .with_access(None)
-            .revoke_session(state)
+        // only clear, but don't revoke the access token, it will be revoked after the new token is acknowledged
+        let response_session = self
+            .credential_handler
+            .revoke_session(auth_session.with_external_login(None).with_access(None))
             .await;
 
         if let Some(revoked_token) = revoked_token {
@@ -454,7 +455,6 @@ where
     #[tracing::instrument(level = "debug", skip_all)]
     pub async fn authenticate_with_refresh_session(
         &self,
-        state: &AppState,
         remember_me: bool,
         auth_session: AuthSession,
     ) -> Result<AuthenticationSuccess, AuthenticationFailure> {
@@ -480,12 +480,9 @@ where
         };
 
         tracing::debug!("Refresh session flow triggered...");
-        let response_session = auth_session
-            .with_external_login(None)
-            // only clear, but don't revoke the access token, it will be revoked after the new token is acknowledged
-            .revoke_access(state)
-            .await
-            .revoke_session(state)
+        let response_session = self
+            .credential_handler
+            .revoke_all(auth_session.with_external_login(None))
             .await;
 
         Ok(AuthenticationSuccess {
@@ -506,7 +503,6 @@ where
     #[tracing::instrument(level = "debug", skip_all)]
     pub async fn authenticate_user(
         &self,
-        state: &AppState,
         token: Option<&str>,
         remember_me: bool,
         captcha: Option<&str>,
@@ -520,7 +516,7 @@ where
         // Priority 1: Query token
         if let Some(token) = token {
             return self
-                .authenticate_with_query_token(state, token, remember_me, captcha, fingerprint, auth_session)
+                .authenticate_with_query_token(token, remember_me, captcha, fingerprint, auth_session)
                 .await;
         }
 
@@ -537,22 +533,18 @@ where
         };
         if let Some(auth_header) = auth_header {
             return self
-                .authenticate_with_header_token(state, auth_header, remember_me, fingerprint, auth_session)
+                .authenticate_with_header_token(auth_header, remember_me, fingerprint, auth_session)
                 .await;
         }
 
         // Priority 3: Cookie token
         if auth_session.access().is_some() {
-            return self
-                .authenticate_with_cookie_token(state, fingerprint, auth_session)
-                .await;
+            return self.authenticate_with_cookie_token(fingerprint, auth_session).await;
         }
 
         // Priority 4: Session refresh
         if auth_session.user_session().is_some() {
-            return self
-                .authenticate_with_refresh_session(state, remember_me, auth_session)
-                .await;
+            return self.authenticate_with_refresh_session(remember_me, auth_session).await;
         }
 
         // No authentication method available
@@ -564,7 +556,7 @@ where
 }
 
 impl AppState {
-    pub fn auth_handler(&self) -> AuthHandler<'_, PgIdentityDb> {
-        AuthHandler::new(self.token_service(), self.user_service())
+    pub fn authentication_handler(&self) -> AuthenticationHandler<'_, PgIdentityDb, RedisSessionDb> {
+        AuthenticationHandler::new(self.token_service(), self.user_service(), self.credential_handler())
     }
 }

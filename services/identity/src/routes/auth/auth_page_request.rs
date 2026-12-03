@@ -144,13 +144,8 @@ impl<'a> AuthPageRequest<'a> {
 
     /// Clear auth state (revoke both access token and session)
     pub async fn clear_auth_state(mut self) -> Self {
-        self.auth_session = self
-            .auth_session
-            .with_external_login(None)
-            .revoke_access(self.state)
-            .await
-            .revoke_session(self.state)
-            .await;
+        let auth_session = self.auth_session.with_external_login(None);
+        self.auth_session = self.state.credential_handler().revoke_all(auth_session).await;
         self
     }
 

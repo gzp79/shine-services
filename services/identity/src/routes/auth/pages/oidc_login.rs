@@ -81,11 +81,9 @@ pub async fn oidc_login(
         .add_prompt(CoreAuthPrompt::Login)
         .url();
 
-    let response_session = req
-        .into_auth_session()
-        .revoke_session(&state)
-        .await
-        .revoke_access(&state)
+    let response_session = state
+        .credential_handler()
+        .revoke_all(req.into_auth_session())
         .await
         .with_external_login(Some(ExternalLoginCookie {
             key,
