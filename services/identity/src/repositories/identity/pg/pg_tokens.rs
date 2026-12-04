@@ -113,7 +113,30 @@ pg_query!( ListByUser =>
         SELECT t.user_id, t.token, t.created, t.expire, t.fingerprint, t.encrypted_email, t.kind, t.expire < now() is_expired,
                 t.agent, t.country, t.region, t.city
             FROM login_tokens t
-            WHERE t.user_id = $1
+            WHERE t.user_id = $1 AND t.expire > now()
+            ORDER BY t.created DESC
+    "#
+);
+
+pg_query!( TrimByUser =>
+    in = user_id: Uuid, kind: TokenKind, keep: i64;
+    sql = r#"
+        DELETE FROM login_tokens
+            WHERE user_id = $1 AND kind = $2
+                AND (expire <= now()
+                    OR token IN (
+                        SELECT token FROM login_tokens WHERE user_id = $1 AND kind = $2
+                            ORDER BY expire DESC OFFSET $3
+                    ))
+    "#
+);
+
+pg_query!( CountActiveByKind =>
+    in = user_id: Uuid, kind: TokenKind;
+    out = count: i64;
+    sql = r#"
+        SELECT count(*) AS count FROM login_tokens
+            WHERE user_id = $1 AND kind = $2 AND expire > now()
     "#
 );
 
@@ -217,6 +240,8 @@ pub struct PgTokensStatements {
     insert: InsertToken,
     find_by_hash: FindByHashToken,
     list_by_user: ListByUser,
+    trim_by_user: TrimByUser,
+    count_active_by_kind: CountActiveByKind,
     delete: DeleteToken,
     delete_by_user: DeleteByUser,
     delete_all_by_user: DeleteAllByUser,
@@ -230,6 +255,8 @@ impl PgTokensStatements {
             insert: InsertToken::new(client).await.map_err(PgError::from)?,
             find_by_hash: FindByHashToken::new(client).await.map_err(PgError::from)?,
             list_by_user: ListByUser::new(client).await.map_err(PgError::from)?,
+            trim_by_user: TrimByUser::new(client).await.map_err(PgError::from)?,
+            count_active_by_kind: CountActiveByKind::new(client).await.map_err(PgError::from)?,
             delete: DeleteToken::new(client).await.map_err(PgError::from)?,
             delete_by_user: DeleteByUser::new(client).await.map_err(PgError::from)?,
             delete_all_by_user: DeleteAllByUser::new(client).await.map_err(PgError::from)?,
@@ -387,6 +414,28 @@ impl Tokens for PgIdentityDbContext<'_> {
                 })
             })
             .collect::<Result<_, _>>()
+    }
+
+    #[instrument(level = "info", skip_all, fields(user_id = %user_id))]
+    async fn trim_tokens_by_user(&mut self, user_id: Uuid, kind: TokenKind, keep: i64) -> Result<u64, IdentityError> {
+        let count = self
+            .stmts_tokens
+            .trim_by_user
+            .execute(&self.client, user_id, kind, keep)
+            .await
+            .map_err(PgError::from)?;
+        Ok(count)
+    }
+
+    #[instrument(level = "info", skip_all, fields(user_id = %user_id))]
+    async fn count_active_by_kind(&mut self, user_id: Uuid, kind: TokenKind) -> Result<i64, IdentityError> {
+        let count = self
+            .stmts_tokens
+            .count_active_by_kind
+            .query_one(&self.client, user_id, kind)
+            .await
+            .map_err(PgError::from)?;
+        Ok(count)
     }
 
     #[instrument(level = "info", skip_all)]

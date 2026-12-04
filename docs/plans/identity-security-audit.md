@@ -4,7 +4,7 @@ Non-SDP investigation notes. Not kept in sync with the code.
 
 Fresh audit of `services/identity`: HTTP routes, auth handlers, services, PostgreSQL/Redis repositories, SQL migrations, the identity-specific OAuth2/OIDC/CAPTCHA/SMTP integrations, and directly used local `shine-infra` session-cookie extraction, permission, event-bus, web and DB-pool code. No Git commands were used. No repository documentation was used other than `docs/plans/builder-security-audit.md`, read only to match this report's format. No network, live system, install, build, clippy, or test was run.
 
-**Status:** `NEEDS ATTENTION`. Four confirmed findings: two Medium and two Low. This is not a statement that the service is secure; see [Limitations](#limitations).
+**Status:** `NEEDS ATTENTION`. Three confirmed findings: one Medium and two Low. This is not a statement that the service is secure; see [Limitations](#limitations).
 
 **Line numbers** are pointers into the current code tree and may drift.
 
@@ -14,7 +14,6 @@ Fresh audit of `services/identity`: HTTP routes, auth handlers, services, Postgr
 |----|-----|------|---------|
 | I1 | Medium | session / deletion | A deleted identity can remain authenticated, for at most one session lifetime, through a Redis session after failed cleanup or a delete-vs-login race |
 | I2 | Low | authorization / concurrency | Revoked roles can remain effective, until the next refresh or the session end, in a stale Redis session snapshot after event failure or role-change-vs-login race |
-| I4 | Medium | resource use / persistence | Expired token rows accumulate without bound and an authenticated endpoint returns the full list |
 | I5 | Low | resource use / authentication | Supplying an Authorization header to role APIs triggers a costly bcrypt check before permissions are decided |
 
 **Session model** (see [Session](../services/identity/session.md)): sessions are written only by atomic scripts and only refresh extends them (by `service.sessionTtl`, 2100 s, never past `ttlSessionMax` from creation). Refresh reconciles roles and flags with PostgreSQL and removes the sessions of a deleted identity. I1 and I2 are what remains: a stale or deleted-identity session authenticates until its expiry or next refresh (at most `sessionTtl`), and event failures are only logged. Closing the window needs an invalidation barrier (a per-user version or tombstone checked by the create script and the reader).
@@ -67,19 +66,7 @@ A route-by-route method review found no other GET page that performs an irrevers
 - [ ] Decide whether guest/email login initiation should use POST; keep CAPTCHA validation in either method.
 - [ ] Retain GET for OAuth/OIDC provider callbacks unless the protocol/client integration is deliberately redesigned.
 
-## Persistence and resource use
-
-### I4. Expired token rows accumulate without bound and listing is unpaginated (Medium)
-
-**Where:** `services/identity/src/repositories/identity/pg/pg_tokens.rs:109-117,134-139`; token creation `services/identity/src/routes/auth/api/tokens.rs:116-158`; token listing `services/identity/src/routes/auth/api/tokens.rs:253-266`.
-
-An authenticated user can repeatedly create `Persistent` or `SingleAccess` tokens. Each creation inserts a new PostgreSQL row with an expiry, but `ListByUser` fetches every row for the user and neither filters expired rows nor imposes a limit. The scoped repository and route paths contain no expiry purge; token deletion is otherwise explicit, single-use consumption, replacement of unique email tokens, or identity cascade. Listing materializes and serializes the complete set.
-
-**Impact:** Repeated token creation can cause ongoing PostgreSQL row/index growth and make token listing consume increasingly large database, memory and response resources. A single user's list operation can eventually become expensive even after all their tokens have expired.
-
-**Guards checked:** Per-token TTL has configured upper limits, but there is no token-count cap, expiry cleanup, pagination or bounded result. Token listing has no limit in SQL or service code.
-
-**Fix:** Purge expired rows, enforce a per-user active-token cap, and paginate/bound listing.
+## Resource use
 
 ### I5. Role API header verification permits authenticated CPU amplification (Low)
 
@@ -106,6 +93,5 @@ Notes from the move of the identity settings into the config (`app_config.rs`). 
 ## Limitations
 
 - Findings involving Redis cleanup/refresh describe code-level failure and race behavior; deployment-level retry, request limits, or external invalidation not represented in the reviewed source may change exposure.
-- The token-growth issue requires continued authenticated token creation; no service-side quota or expiry janitor was found in the scoped code.
 - The bcrypt amplification issue's operational impact depends on request throttling outside the identity source reviewed here; no such source-level throttle was found.
 - This was a manual static audit, not a scanner or runtime verification. A lack of findings in other areas is not evidence those areas are defect-free.

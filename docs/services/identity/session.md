@@ -78,6 +78,7 @@ stateDiagram-v2
     Alive --> Alive: update of the user data, expiry unchanged
     Alive --> Expired: expiry reached (ttl elapsed, or the cap)
     Alive --> Removed: logout, a new login, identity deleted
+    Alive --> Removed: revoked to make room, the user has too many sessions
     Expired --> Removed: pruned, or the whole hash expires
     Removed --> [*]
 
@@ -106,12 +107,15 @@ sequenceDiagram
         R-->>I: nothing
         I-->>C: 409 session key conflict
     else free
+        R->>R: the user is at the limit: remove the sessions that expire first
         R-->>I: expiry = min(now + ttl, now + max age)
         I-->>C: signed cookie sid: user id, key, fingerprint
     end
 ```
 
 The session cookie has no expiry of its own. The lifetime is the Redis expiry only.
+
+A user holds at most `MAX_SESSIONS_PER_USER` sessions (20, a constant in `SessionService`, passed to the create script as an argument). When a login finds the user at the limit, the create script silently removes the sessions with the smallest expiry, which are the least recently refreshed, and then stores the new one. The owners of the removed sessions are not told: their next request or refresh fails with 401, as for an expired session. The script runs atomically, so the limit holds under concurrent logins.
 
 ### Request check
 
@@ -220,6 +224,7 @@ flowchart LR
         Logout["logout, or a login while a session cookie is present"]:::blue --> One["this session is deleted"]:::orange
         LogoutAll["logout from all sites"]:::blue --> All["all sessions of the user are deleted"]:::orange
         Gone["identity deleted: account deletion, guest purge, user events, a refresh"]:::blue --> All
+        TooMany["create while the user holds the maximum number of sessions"]:::blue --> Evict["the sessions that expire first are deleted, silently"]:::orange
     end
 
     subgraph Pruning["expired entries"]
@@ -258,7 +263,8 @@ An event never extends a session: only refresh moves the expiry.
 | Lifetime and cap | A session lives `service.sessionTtl` from its creation or last refresh, never beyond `identity.auth.authSession.ttlSessionMax` from its creation. A capped session just expires: every reader sees it gone, with the same 401 as a deleted session. |
 | Refresh reconciles with Postgres | It rewrites the user data of its own session, so roles and flags are at most one refresh interval old, and a deleted identity cannot keep a session alive. The other sessions of the user refresh themselves. |
 | A session without its cap is refused | Refresh cannot prove it is within bounds, so it treats it as expired. |
-| The store owns the clock | Expiry timestamps come from the Redis clock and are compared only with it. The time left reported by the user info endpoint, and `createdAt`, use the identity clock, so they are off by the offset between the two. The session list returns the raw expiry. |
+| The store owns the clock | The creation time and the expiry timestamps come from the Redis clock, as epoch milliseconds, and the expiries are compared only with it. The time left reported by the user info endpoint uses the identity clock, so it is off by the offset between the two. The session list returns the raw expiry. |
+| A user holds a bounded number of sessions | At most `MAX_SESSIONS_PER_USER` (20). Creating a session over the limit silently removes the sessions that expire first, which are the least recently refreshed; their owners are logged out without notice. The create script does it atomically, so the limit is never exceeded. |
 | Every store operation is atomic | One Lua script or one Redis command each, so an update or refresh cannot resurrect a session that was deleted or expired a moment earlier, and a reader never sees a half-written one. |
 | Across stores it is not atomic | Roles read from Postgres and the session written to Redis are separate steps, so a session can briefly hold older data; role and profile events and the next refresh rewrite it. |
 | A key hash is never reused | Create refuses any existing entry, expired or not. |
@@ -300,17 +306,18 @@ An event never extends a session: only refresh moves the expiry.
 <details data-agent="implementation">
 <summary>Session key layout</summary>
 
-One hash per user, with four fields per session, where `<h>` is the SHA-256 hex of the raw session key:
+One hash per user, with five fields per session, where `<h>` is the SHA-256 hex of the raw session key:
 
 ```text
 session:{<shard>}:<user_id>
-  <h>:info            immutable metadata: createdAt, fingerprint, agent, country, region, city
+  <h>:info            immutable metadata: fingerprint, agent, country, region, city
   <h>:user            user snapshot: name, isEmailConfirmed, isLinked, roles
   <h>:expires_at      expiry, epoch milliseconds
   <h>:max_expires_at  hard end of the session, epoch milliseconds; the expiry is never set past it
+  <h>:created_at      creation time, epoch milliseconds, from the Redis clock
 ```
 
-`<user_id>` is the UUID without dashes. `<shard>` is the first byte of the user id modulo 64, two hex digits; Redis Cluster hashes only the part in braces, so all sessions of one user, and all users of a shard, share a slot. The shard count is part of the format. `info` and `user` are separate fields so an update replaces only `user` without decoding the roles.
+`<user_id>` is the UUID without dashes. `<shard>` is the first byte of the user id modulo 64, two hex digits; Redis Cluster hashes only the part in braces, so all sessions of one user, and all users of a shard, share a slot. The shard count is part of the format. `info` and `user` are separate fields so an update replaces only `user` without decoding the roles. A session without `created_at` is not valid: every reader treats it as missing and the identity scripts remove it.
 
 </details>
 
@@ -319,12 +326,12 @@ session:{<shard>}:<user_id>
 
 | Operation | Runs as | Effect | Removes expired entries |
 |---|---|---|---|
-| create | `identity` | Refuses an existing entry; writes the four fields; expiry and cap as in the expiry chart; raises the hash TTL | all of the user's expired entries, after the conflict check |
+| create | `identity` | Refuses an existing entry; writes the five fields; expiry and cap as in the expiry chart; raises the hash TTL | all of the user's expired entries, after the conflict check; then the entries that expire first while the user is at the session limit |
 | find | `identity` | Reads one entry; nothing if expired | no |
 | list | `identity` | Reads every entry of the user | all of the user's expired or incomplete entries |
 | update of the user data | `identity` | Replaces `user`; expiry unchanged; returns the stored metadata | its own entry, if expired |
 | refresh | `identity` | Needs the cap; replaces `user`; expiry = min(now + ttl, cap); raises the hash TTL | its own entry, if expired or without a cap |
-| delete, delete all | `identity` | Removes the four fields of one entry, or the whole hash | not applicable |
+| delete, delete all | `identity` | Removes the five fields of one entry, or the whole hash | not applicable |
 | lookup | `shine` | Reads one entry; nothing if expired | no, it never writes |
 
 </details>

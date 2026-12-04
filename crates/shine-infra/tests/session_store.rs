@@ -92,7 +92,6 @@ async fn current_user_lookup_does_not_extend_redis_expiry() {
     let user_key = format!("session:{{{:02x}}}:{}", user_id.as_bytes()[0] % 64, user_id.as_simple());
     let expires_at = Utc::now() + Duration::seconds(600);
     let info = serde_json::json!({
-        "createdAt": Utc::now(),
         "fingerprint": "test-fingerprint",
         "agent": "test-agent",
         "country": "US",
@@ -119,6 +118,8 @@ async fn current_user_lookup_does_not_extend_redis_expiry() {
         .arg(user.to_string())
         .arg(format!("{key_hash}:expires_at"))
         .arg(expires_at.timestamp_millis())
+        .arg(format!("{key_hash}:created_at"))
+        .arg(Utc::now().timestamp_millis())
         .query_async(&mut *connection)
         .await
         .unwrap();
@@ -168,7 +169,7 @@ async fn batch_lookup_returns_one_result_per_session_in_order() {
     for (user_id, key, expires_at) in seed {
         let key_hash = key.key_hash();
         let user_key = format!("session:{{{:02x}}}:{}", user_id.as_bytes()[0] % 64, user_id.as_simple());
-        let info = serde_json::json!({ "createdAt": Utc::now(), "fingerprint": "fp" });
+        let info = serde_json::json!({ "fingerprint": "fp" });
         let user = serde_json::json!({ "name": user_id.to_string(), "isEmailConfirmed": true, "isLinked": false, "roles": [] });
         let _: () = redis::cmd("HSET")
             .arg(&user_key)
@@ -178,6 +179,8 @@ async fn batch_lookup_returns_one_result_per_session_in_order() {
             .arg(user.to_string())
             .arg(format!("{key_hash}:expires_at"))
             .arg(expires_at.timestamp_millis())
+            .arg(format!("{key_hash}:created_at"))
+            .arg(Utc::now().timestamp_millis())
             .query_async(&mut *connection)
             .await
             .unwrap();

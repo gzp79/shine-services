@@ -81,7 +81,6 @@ export class SessionMint {
 
         const keys = sessionRedisKeys(userId, sessionKeyHex);
         const info = {
-            createdAt: new Date().toISOString(),
             fingerprint,
             agent: input.userAgent ?? DEFAULT_USER_AGENT,
             country: null,
@@ -94,7 +93,8 @@ export class SessionMint {
                 [keys.infoField]: JSON.stringify(info),
                 [keys.userField]: JSON.stringify(userData),
                 [keys.expiresAtField]: String(Date.now() + this.sessionTtlSeconds * 1000),
-                [keys.maxExpiresAtField]: String(Date.now() + 24 * 3600 * 1000)
+                [keys.maxExpiresAtField]: String(Date.now() + 24 * 3600 * 1000),
+                [keys.createdAtField]: String(Date.now())
             });
             await redis.expire(keys.userKey, this.sessionTtlSeconds);
         });
@@ -174,7 +174,8 @@ export class SessionMint {
                 keys.infoField,
                 keys.userField,
                 keys.expiresAtField,
-                keys.maxExpiresAtField
+                keys.maxExpiresAtField,
+                keys.createdAtField
             ]);
         });
         this.createdSessions.delete(this.sessionIdentity(session.userId, session.sessionKeyHex));
@@ -193,7 +194,8 @@ export class SessionMint {
                     keys.infoField,
                     keys.userField,
                     keys.expiresAtField,
-                    keys.maxExpiresAtField
+                    keys.maxExpiresAtField,
+                    keys.createdAtField
                 ]);
             }
         });
@@ -244,12 +246,19 @@ function fingerprintFromUserAgent(userAgent: string): string {
     return hash.toString('base64url');
 }
 
-// One hash per user, `session:{<shard>}:<user>`, with three fields per session. The shard is the first
+// One hash per user, `session:{<shard>}:<user>`, with five fields per session. The shard is the first
 // byte of the user id modulo 64 and must match the identity writer and the shared reader.
 function sessionRedisKeys(
     userId: string,
     sessionKeyHex: string
-): { userKey: string; infoField: string; userField: string; expiresAtField: string; maxExpiresAtField: string } {
+): {
+    userKey: string;
+    infoField: string;
+    userField: string;
+    expiresAtField: string;
+    maxExpiresAtField: string;
+    createdAtField: string;
+} {
     const userIdNoDash = userId.replace(/-/g, '');
     const shard = (parseInt(userIdNoDash.slice(0, 2), 16) % 64).toString(16).padStart(2, '0');
     const keyHash = createHash('sha256').update(Buffer.from(sessionKeyHex, 'hex')).digest('hex');
@@ -258,6 +267,7 @@ function sessionRedisKeys(
         infoField: `${keyHash}:info`,
         userField: `${keyHash}:user`,
         expiresAtField: `${keyHash}:expires_at`,
-        maxExpiresAtField: `${keyHash}:max_expires_at`
+        maxExpiresAtField: `${keyHash}:max_expires_at`,
+        createdAtField: `${keyHash}:created_at`
     };
 }

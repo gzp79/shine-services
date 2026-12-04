@@ -152,6 +152,9 @@ pub async fn create_token(
         .await
         .map_err(|err| match err {
             TokenError::IdentityError(identity_err) => identity_err.into_response(&problem_config),
+            TokenError::TooManyTokens => Problem::conflict("token-limit-reached")
+                .with_detail("too many active tokens")
+                .into_response(&problem_config),
             err => Problem::internal_error()
                 .with_detail(err.to_string())
                 .with_sensitive_dbg(err)
