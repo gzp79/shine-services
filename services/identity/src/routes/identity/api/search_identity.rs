@@ -72,9 +72,8 @@ pub async fn search_identity(
     user: CheckedCurrentUser,
 ) -> Result<Json<IdentitySearchPage>, ProblemResponse> {
     state
-        .permission_service()
-        .get_permissions(&user)
-        .check(permissions::READ_ANY_IDENTITY)
+        .permission_handler()
+        .require_permission(&user, permissions::READ_ANY_IDENTITY)
         .map_err(|err| err.into_response(&problem_config))?;
 
     let result = state

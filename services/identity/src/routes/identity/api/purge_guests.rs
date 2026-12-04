@@ -51,9 +51,8 @@ pub async fn purge_guests(
     user: CheckedCurrentUser,
 ) -> Result<Json<PurgeGuestsResponse>, ProblemResponse> {
     state
-        .permission_service()
-        .get_permissions(&user)
-        .check(permissions::PURGE_GUEST_USERS)
+        .permission_handler()
+        .require_permission(&user, permissions::PURGE_GUEST_USERS)
         .map_err(|err| err.into_response(&problem_config))?;
 
     let iso: IsoDuration = query.older_than.parse().map_err(|_| {
