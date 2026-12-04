@@ -34,6 +34,10 @@ however heavy.
   looks in `foo/`). The hook is the only test code in a production file.
 - A suite of several files that tests a whole module (`services/hub/tests/`: lifecycle, contention, faults) is a
   `tests/` directory under the module, declared once with `#[cfg(test)] mod tests;`.
+- **A fixture that needs the database schema** calls the real `migrate_postgres` of its service (see
+  `docs/shared/db-migrations.md`, "Where the history lives"): the services keep their migration histories in
+  tables of their own, so the tests of all services share `database-test`. Do not add a schema, another database or
+  a custom refinery runner to a fixture.
 - **Fixtures** used by tests of different modules live in the crate-level `#[cfg(test)] mod testing;`
   (`src/testing/`, a subfolder per domain). A fixture uses the public surface of the code plus the accessors below,
   never more. A helper used by the tests of one file stays in that `_test.rs`.

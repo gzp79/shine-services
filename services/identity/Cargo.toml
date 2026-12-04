@@ -24,7 +24,6 @@ bytes = { workspace = true }
 rand = { workspace = true }
 hex = { workspace = true }
 ring = { workspace = true }
-bcrypt = { workspace = true }
 regex = { workspace = true }
 psl = { workspace = true }
 serde_urlencoded = { workspace = true }

@@ -1,4 +1,5 @@
 use crate::{app_config::AuthConfig, app_state::AppState, services::PermissionService};
+use ring::digest;
 use shine_infra::session::{CurrentUser, PermissionError};
 
 /// Handler for the permission checks of the routes.
@@ -22,16 +23,23 @@ impl<'a> PermissionHandler<'a> {
 
     /// Require the permission. When an api key is given and the super user api key is configured, the key decides,
     /// otherwise the roles of the user do.
-    pub async fn require_permission_with_api_key(
+    pub fn require_permission_with_api_key(
         &self,
         user: &CurrentUser,
-        api_key: Option<String>,
+        api_key: Option<&str>,
         permission: &'static str,
     ) -> Result<(), PermissionError> {
         match (api_key, &self.auth_config.super_user_api_key_hash) {
             (Some(api_key), Some(api_key_hash)) => {
                 tracing::trace!("Using api key");
-                Self::verify_api_key(api_key, api_key_hash.clone(), permission).await
+
+                // A fast hash is enough as the key is a long random secret, a slow (password) hash would only let the
+                // clients burn CPU.
+                if hash_api_key(api_key).eq_ignore_ascii_case(api_key_hash) {
+                    Ok(())
+                } else {
+                    Err(PermissionError::MissingPermission(permission))
+                }
             }
             _ => {
                 tracing::trace!("Using cookie");
@@ -39,23 +47,10 @@ impl<'a> PermissionHandler<'a> {
             }
         }
     }
+}
 
-    /// Bcrypt is CPU heavy, the verification runs on the blocking pool not to stall the async workers.
-    async fn verify_api_key(
-        api_key: String,
-        api_key_hash: String,
-        permission: &'static str,
-    ) -> Result<(), PermissionError> {
-        let is_valid = tokio::task::spawn_blocking(move || bcrypt::verify(api_key, &api_key_hash).unwrap_or(false))
-            .await
-            .unwrap_or(false);
-
-        if is_valid {
-            Ok(())
-        } else {
-            Err(PermissionError::MissingPermission(permission))
-        }
-    }
+fn hash_api_key(api_key: &str) -> String {
+    hex::encode(digest::digest(&digest::SHA256, api_key.as_bytes()))
 }
 
 impl AppState {
@@ -63,3 +58,7 @@ impl AppState {
         PermissionHandler::new(self.auth_config(), self.permission_service())
     }
 }
+
+#[cfg(test)]
+#[path = "permission_handler_test.rs"]
+mod permission_handler_test;

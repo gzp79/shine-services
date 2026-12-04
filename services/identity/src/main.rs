@@ -7,6 +7,9 @@ mod repositories;
 mod routes;
 mod services;
 
+#[cfg(test)]
+mod testing;
+
 use self::{
     app_config::AppConfig,
     app_state::AppState,

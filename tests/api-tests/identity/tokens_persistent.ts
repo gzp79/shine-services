@@ -1,5 +1,5 @@
 import { expect, test } from '$fixtures/setup';
-import { ProblemSchema } from '$lib/api/api';
+import { ApiResponse, ProblemSchema } from '$lib/api/api';
 import { TestUser } from '$lib/api/test_user';
 import { getEmailLinkToken, getPageProblem, getPageRedirectUrl } from '$lib/api/utils';
 import MockSmtp from '$lib/mocks/mock_smtp';
@@ -44,6 +44,33 @@ test.describe('Persistent token', () => {
                 })
             );
         });
+    });
+
+    // The edge cases of the limit (what counts, what is revoked, per user and kind) are Rust tests, see
+    // `token_service_test.rs`. This only checks what a client sees on the wire. The limit is a constant of the
+    // service, the test creates tokens until it is reached.
+    test('Creating persistent tokens over the limit shall be rejected and keep the existing ones', async ({ api }) => {
+        const attemptLimit = 100;
+        let created = 0;
+        let rejection: ApiResponse | undefined;
+        while (created < attemptLimit) {
+            const response = await api.token.createTokenRequest(user.sid, 'persistent', 120, false);
+            if (response.status() === 409) {
+                rejection = response;
+                break;
+            }
+            expect(response).toHaveStatus(200);
+            created++;
+        }
+
+        expect(rejection, `no limit was reached in ${attemptLimit} tokens`).toBeDefined();
+        expect(created).toBeGreaterThan(0);
+        const problem = await rejection!.parse(ProblemSchema);
+        expect(problem).toEqual(expect.objectContaining({ type: 'token-limit-reached', status: 409 }));
+
+        // an API key is never revoked silently
+        const tokens = await api.token.getTokens(user.sid);
+        expect(tokens.filter((token) => token.kind === 'persistent')).toHaveLength(created);
     });
 
     test('A successful login with a persistent token shall change the current user', async ({ api }) => {

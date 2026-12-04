@@ -73,13 +73,12 @@ pub async fn add_user_role(
     ValidatedJson(params): ValidatedJson<AddUserRole>,
 ) -> Result<Json<UserRoles>, ProblemResponse> {
     state
-        .api_key_handler()
-        .require_permission(
+        .permission_handler()
+        .require_permission_with_api_key(
             &user,
-            auth_key.map(|auth| auth.token().to_owned()),
+            auth_key.as_ref().map(|auth| auth.token()),
             permissions::UPDATE_ANY_USER_ROLE,
         )
-        .await
         .map_err(|err| err.into_response(&problem_config))?;
 
     let roles = state
@@ -116,13 +115,12 @@ pub async fn get_user_roles(
     ValidatedPath(path): ValidatedPath<PathParams>,
 ) -> Result<Json<UserRoles>, ProblemResponse> {
     state
-        .api_key_handler()
-        .require_permission(
+        .permission_handler()
+        .require_permission_with_api_key(
             &user,
-            auth_key.map(|auth| auth.token().to_owned()),
+            auth_key.as_ref().map(|auth| auth.token()),
             permissions::READ_ANY_USER_ROLE,
         )
-        .await
         .map_err(|err| err.into_response(&problem_config))?;
 
     let roles = state
@@ -171,13 +169,12 @@ pub async fn delete_user_role(
     ValidatedJson(params): ValidatedJson<DeleteUserRole>,
 ) -> Result<Json<UserRoles>, ProblemResponse> {
     state
-        .api_key_handler()
-        .require_permission(
+        .permission_handler()
+        .require_permission_with_api_key(
             &user,
-            auth_key.map(|auth| auth.token().to_owned()),
+            auth_key.as_ref().map(|auth| auth.token()),
             permissions::UPDATE_ANY_USER_ROLE,
         )
-        .await
         .map_err(|err| err.into_response(&problem_config))?;
 
     let roles = state
@@ -192,19 +189,4 @@ pub async fn delete_user_role(
         })?;
 
     Ok(Json(UserRoles { roles }))
-}
-
-#[cfg(test)]
-mod test {
-    use rand::{distr::Alphanumeric, rng, RngExt};
-
-    #[test]
-    #[ignore = "This is not a test but a helper to generate master key"]
-    fn generate_master_key() {
-        let key: String = rng().sample_iter(&Alphanumeric).take(32).map(char::from).collect();
-
-        let hash = bcrypt::hash(&key, 12).unwrap();
-        println!("key: {key}");
-        println!("hash: {hash}");
-    }
 }

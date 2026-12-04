@@ -136,3 +136,7 @@ fn traced_hash_token(token: &str) -> String {
     tracing::Span::current().record("token_fp", secret_tag(&hash));
     hash
 }
+
+#[cfg(test)]
+#[path = "token_service_test.rs"]
+mod token_service_test;
