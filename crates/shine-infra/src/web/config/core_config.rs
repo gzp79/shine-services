@@ -37,7 +37,7 @@ impl CoreConfig {
             builder = builder.add_source(File::from(version_path));
         } else {
             tracing::warn!("No version file found at {}", version_path.display());
-            builder = builder.set_override("version", "custom")?;
+            builder = builder.set_override("version", "MISSING")?;
         }
 
         builder = builder
