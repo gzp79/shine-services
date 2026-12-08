@@ -6,7 +6,8 @@
     Usage: pwsh scripts/dev.ps1 <command> [options]
 
       up | up-observe        start postgres, redis, toxiproxy (docker compose, project 'shine') and wait until
-                             reachable; up-observe adds the trace dashboard (http://localhost:18888, OTLP :4317)
+                             reachable; up-observe adds the observe tools (trace dashboard, DB editor; links
+                             are printed, OTLP :4317)
       down                   stop everything incl. dashboard and the CI 'shine' container
       status                 what is running (infra, services + stage, mocks) and whether the tests can run
       start <identity|builder|all> [-Stage test|local]
@@ -283,6 +284,11 @@ switch ($command) {
         if ($LASTEXITCODE -ne 0) { throw 'docker compose up failed' }
         Wait-Infra
         Write-Host 'Infra is ready.'
+        if ($command -eq 'up-observe') {
+            Write-Host 'Observe tools:'
+            Write-Host '  Traces/metrics : http://localhost:18888'
+            Write-Host '  DB editor      : http://localhost:18080/?pgsql=postgres&username=username&db=database-identity  (password: password)'
+        }
     }
     'down' { docker @compose --profile '*' down }
     'stop' { Invoke-Stop $commandArgs }

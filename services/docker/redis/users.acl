@@ -1,4 +1,6 @@
 user default on nopass ~* &* +@all
-user identity on >identity-dev ~session:* +ping +evalsha +script|load +hexists +hget +hset +hdel +hgetall +del +pexpire +pttl +time
-user shine on >shine-dev ~session:* +ping +evalsha +script|load +hget +hexists +time
-user builder on >builder-dev ~cmd-inbox:* ~hub-connection:* +@all -@admin -@dangerous +info +config|get
+# Redis 6.2 has no subcommand ACLs: use `+script` instead of `+script|load` (Redis 7+: switch back to `+script|load`)
+user identity on >identity-dev ~session:* +ping +evalsha +script +hexists +hget +hset +hdel +hgetall +del +pexpire +pttl +time
+user shine on >shine-dev ~session:* +ping +evalsha +script +hget +hexists +time
+# Redis 6.2 has no subcommand ACLs: use `+config` instead of `+config|get` (Redis 7+: switch back to `+config|get`)
+user builder on >builder-dev ~cmd-inbox:* ~hub-connection:* +@all -@admin -@dangerous +info +config

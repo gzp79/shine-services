@@ -14,7 +14,7 @@ One PowerShell 7 script, `scripts/dev.ps1` (`pwsh` works on Windows, Linux and m
 | Goal | Command |
 |---|---|
 | See what is running and what is ready | `pwsh scripts/dev.ps1 status` |
-| Start DB/Redis/toxiproxy | `pwsh scripts/dev.ps1 up` (`up-observe` adds the trace dashboard) |
+| Start DB/Redis/toxiproxy | `pwsh scripts/dev.ps1 up` (`up-observe` adds the `observe` profile: local observability and debugging tools) |
 | Start the services | `pwsh scripts/dev.ps1 start all -Stage test`: builds once, starts what is not running in the background (logs: `temp/dev-<service>.log`) and waits until they listen. `start identity` / `start builder` run one service in the foreground |
 | Mocked externals for manual poking (email, OAuth/OIDC, web client) | `pnpm --dir tests mock:services` (VSCode task "start mocked services") |
 | Rust tests | `pwsh -NoProfile -Command ". scripts/dev.ps1 env rust; cargo test -p shine-builder"` |
@@ -30,7 +30,7 @@ Every command checks its preconditions and, when something is off, prints each p
 ## Rules
 
 - **Playwright (`dev.ps1 env api`) needs both services in stage `test`, and no mocks running.** Playwright starts the mocks it needs itself (see Mocks). `dev.ps1 env api` checks both; on a problem it prints the fixes and the chained `pnpm` does not run.
-- **Agents pass `-Stage test`.** Stage `local` replaces console logging with OTLP (trace dashboard on `:18888`); without `up-observe` the console stays empty.
+- **Agents pass `-Stage test`.** Stage `local` replaces console logging with OTLP (viewable with the `observe` profile); without `up-observe` the console stays empty.
 - **Rust DB tests skip silently without the env vars.** Dot-source `dev.ps1 env rust` before `cargo test`; it sets all five `SHINE_TEST_*` vars and `RUST_TEST_THREADS=1` (tests share one database, same as the docker build). Dot-source in the same `pwsh` call as the test command: variables do not survive into a separate call.
 - **Never truncate test output** (`tail`, `head`): read it whole. `ENABLE_REQUEST_LOGGING=1` adds HTTP request/response logs.
 - Writing a new test or mock → `api-test-writing` skill first.
