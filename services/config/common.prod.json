@@ -8,7 +8,7 @@
       "^https:\\/\\/scytta\\.com$"
     ],
     "fullProblemResponse": false,
-    "sessionTtl": 1800
+    "sessionTtl": 2100
   },
   "telemetry": {
     "allowReconfigure": true,

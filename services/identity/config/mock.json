@@ -1,7 +1,7 @@
 {
   "identity": {
     "db": {
-      "redisCns": "redis://redis.mockbox.foo:6379?timeout=3000&pool_timeout=5000",
+      "redisCns": "redis://identity:identity-dev@redis.mockbox.foo:6379?timeout=3000&pool_timeout=5000",
       "sqlCns": "postgres://username:password@postgres.mockbox.foo:5432/database-identity?sslmode=disable&connect_timeout=3&pool_timeout=5",
       "emailProtection": {
         "encryptionKey": "r8BZ2woALT0mI_WdOluZqD9-N3WCW7j7r6w-1LfVYf8",
@@ -38,10 +38,12 @@
       "pageErrorDetail": true,
       "externalLoginCookieSecret": "J6leERkPT8a5xz5d6VlMIBCwUGA9vMA2OxVBcCi6sMBheHQZ474lcGhEhchBxxqz9uahTpur4X6oEqX8DECcXA",
       "tokenCookieSecret": "J6leERkPT8a5xz5d6VlMIBCwUGA9vMA2OxVBcCi6sMBheHQZ474lcGhEhchBxxqz9uahTpur4X6oEqX8DECcXA",
+      "csrfSalt": "csrf-v1-mock-salt",
       "ttlAccessToken": 1209600,
       "ttlSingleAccess": 600,
       "ttlApiKey": 31536000,
       "ttlEmailToken": 3600,
+      "ttlSessionMax": 604800,
       "openidStartupDiscovery": false,
       "oauth2": {
         "oauth2_flow": {

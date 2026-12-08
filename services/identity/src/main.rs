@@ -6,7 +6,6 @@ mod models;
 mod repositories;
 mod routes;
 mod services;
-mod settings;
 
 use self::{
     app_config::AppConfig,
@@ -17,7 +16,7 @@ use self::{
 };
 use anyhow::Error as AnyError;
 use shine_infra::{
-    db::{check_postgres_tls, check_redis_tls, postgres::PostgresPoolStatus, redis::RedisPoolStatus},
+    db::{postgres::PostgresPoolStatus, redis::RedisPoolStatus},
     sync::EventHandler,
     web::{AppBuildContext, WebAppConfig, WebApplication},
 };
@@ -80,10 +79,8 @@ impl WebApplication for Application {
         context: &mut AppBuildContext<'_>,
         router: &mut OpenApiRouter<Self::AppState>,
     ) -> Result<Self::AppState, AnyError> {
-        check_postgres_tls(&config.core.stage, &config.feature.db.sql_cns)?;
-        check_redis_tls(&config.core.stage, &config.feature.db.redis_cns)?;
-        let postgres_pool = create_postgres_pool(&config.feature.db).await?;
-        let redis_pool = create_redis_pool(&config.feature.db).await?;
+        let postgres_pool = create_postgres_pool(&config.core().stage, &config.feature().db).await?;
+        let redis_pool = create_redis_pool(&config.core().stage, &config.feature().db).await?;
         let state = AppState::new(config, &postgres_pool, &redis_pool).await?;
 
         // Register status providers

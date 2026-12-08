@@ -10,6 +10,9 @@ import { getPageRedirectUrl } from './utils';
 export type DefaultRedirects = {
     redirectUrl: string;
     errorUrl: string;
+
+    /// Used by the email login only, the other requests ignore it.
+    pendingUrl: string;
 };
 
 export type UserCookies = {
@@ -534,14 +537,41 @@ export class AuthAPI {
         return true;
     }
 
-    deleteUserRequest(sid: string | null, confirmation: string | null): ApiRequest {
+    getCsrfTokenRequest(sid: string | null, purpose: string): ApiRequest {
         const cs = sid && { sid };
-        const qc = confirmation !== null && { confirmation };
 
         return this.client
-            .get(this.urlFor('auth/delete'))
-            .withParams({ ...qc, ...this.defaultRedirects })
+            .get(this.urlFor('api/auth/user/csrf'))
+            .withParams({ purpose })
             .withCookies({ ...cs });
+    }
+
+    async getCsrfToken(sid: string, purpose: string): Promise<string> {
+        const response = await this.getCsrfTokenRequest(sid, purpose);
+        expect(response).toHaveStatus(200);
+        const body = await response.parse(z.object({ token: z.string(), ttl: z.number() }));
+        return body.token;
+    }
+
+    /// Post the account deletion form with an explicit token (null to omit it).
+    deleteUserRequest(sid: string | null, confirmation: string | null, csrfToken: string | null): ApiRequest {
+        const cs = sid && { sid };
+        const form: Record<string, string> = {
+            ...(csrfToken !== null && { csrfToken }),
+            ...(confirmation !== null && { confirmation }),
+            ...this.defaultRedirects
+        };
+
+        return this.client
+            .post(this.urlFor('auth/delete'))
+            .withForm(form)
+            .withCookies({ ...cs });
+    }
+
+    /// Delete the user the way the client does: get the token of the session, then post the form.
+    async deleteUser(sid: string, confirmation: string | null) {
+        const csrfToken = await this.getCsrfToken(sid, 'delete-user');
+        return await this.deleteUserRequest(sid, confirmation, csrfToken);
     }
 
     logoutRequest(sid: string | null, tid: string | null, terminateAll: boolean | null): ApiRequest {

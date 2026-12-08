@@ -74,6 +74,22 @@ where
             .await
     }
 
+    /// Rewrite the user information of a single session and start its lifetime again. It is the only way to
+    /// keep a session alive; `None` if the session is expired or removed.
+    #[tracing::instrument(level = "debug", skip_all, fields(user_id = %identity.id, session_fp = tracing::field::Empty))]
+    pub async fn refresh(
+        &self,
+        session_key: &SessionKey,
+        identity: &Identity,
+        roles: &[String],
+        is_linked: bool,
+    ) -> Result<Option<Session>, SessionError> {
+        let session_key_hash = traced_hash_key(session_key);
+        let mut db = self.db.create_context().await?;
+        db.refresh_session_by_hash(&session_key_hash, identity, roles, is_linked)
+            .await
+    }
+
     /// Update the user information in all the session of a user
     /// This is not an atomic operation, if new sessions are created they are not touched, but they should
     /// have the new value already.

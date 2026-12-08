@@ -1,6 +1,9 @@
 use crate::{
     models::{Identity, IdentityError, IdentityKind},
-    repositories::identity::{pg::PgIdentityBuildError, Identities},
+    repositories::identity::{
+        pg::{PgIdentityBuildError, PgIdentityDbContext},
+        Identities,
+    },
 };
 use bytes::BytesMut;
 use chrono::{DateTime, Utc};
@@ -14,8 +17,6 @@ use shine_infra::{
 use tokio_postgres::types::{accepts, to_sql_checked, FromSql, IsNull, ToSql, Type};
 use tracing::instrument;
 use uuid::Uuid;
-
-use super::PgIdentityDbContext;
 
 impl ToSql for IdentityKind {
     fn to_sql(&self, ty: &Type, out: &mut BytesMut) -> Result<IsNull, PgConvertError> {

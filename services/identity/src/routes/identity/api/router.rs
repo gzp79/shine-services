@@ -1,5 +1,7 @@
-use super::{generate_user_name, public_user_info, purge_guests, search_identity, user_roles};
-use crate::app_state::AppState;
+use crate::{
+    app_state::AppState,
+    routes::identity::api::{generate_user_name, public_user_info, purge_guests, search_identity, user_roles},
+};
 use utoipa_axum::{router::OpenApiRouter, routes};
 
 pub fn api_routes() -> OpenApiRouter<AppState> {

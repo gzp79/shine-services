@@ -621,7 +621,7 @@ test.describe('Link to OpenId account', () => {
         const startResult = await api.auth.startLinkWithOpenId(mock, user.sid);
 
         // Delete the user before completing the link
-        await api.auth.deleteUserRequest(user.sid, user.name);
+        await api.auth.deleteUser(user.sid, user.name);
 
         // Complete the callback — user is now gone
         const authorizeResponse = await api.auth.authorizeWithOpenIdRequest(

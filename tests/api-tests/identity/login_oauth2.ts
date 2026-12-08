@@ -630,7 +630,7 @@ test.describe('Link to OAuth2 account', () => {
         const startResult = await api.auth.startLinkWithOAuth2(mock, user.sid);
 
         // Delete the user before completing the link
-        await api.auth.deleteUserRequest(user.sid, user.name);
+        await api.auth.deleteUser(user.sid, user.name);
 
         // Complete the callback — user is now gone
         const authorizeResponse = await api.auth.authorizeWithOAuth2Request(

@@ -1,17 +1,15 @@
 use crate::{
+    app_config::AuthConfig,
     app_state::AppState,
-    handlers::{AuthPage, AuthPageHandler, UserSessionHandler},
-    models::{Identity, IdentityError, TokenKind},
+    handlers::UserSessionHandler,
+    models::{AuthError, AuthSession, AuthenticationFailure, Identity, IdentityError, TokenCookie, TokenKind},
     repositories::{
         identity::{pg::PgIdentityDb, IdentityDb},
         session::{redis::RedisSessionDb, SessionDb},
     },
-    routes::auth::{AuthSession, TokenCookie},
-    services::TokenService,
-    settings::IdentitySettings,
+    services::{SessionService, TokenService},
 };
 use shine_infra::web::extracts::{ClientFingerprint, SiteInfo};
-use url::Url;
 
 /// Describes how to issue the access token when completing a login.
 pub enum TokenIssuance {
@@ -23,18 +21,19 @@ pub enum TokenIssuance {
     Rotate(String),
 }
 
-/// Handler for establishing user credentials after a successful authentication.
+/// Handler for the credentials of a client: issuing them after a successful authentication and revoking them.
 ///
-/// Orchestrates access token creation (or rotation) and user session setup.
+/// The credentials are the access token (remember me) and the user session. The handler works on the `AuthSession`
+/// of a flow and produces no page: the caller turns the result or the failure into one.
 pub struct CredentialHandler<'a, IDB, SDB>
 where
     IDB: IdentityDb,
     SDB: SessionDb,
 {
-    page_handler: AuthPageHandler<'a>,
     user_session_handler: UserSessionHandler<'a, IDB, SDB>,
-    settings: &'a IdentitySettings,
+    auth_config: &'a AuthConfig,
     token_service: &'a TokenService<IDB>,
+    session_service: &'a SessionService<SDB>,
 }
 
 impl<'a, IDB, SDB> CredentialHandler<'a, IDB, SDB>
@@ -43,30 +42,32 @@ where
     SDB: SessionDb,
 {
     pub fn new(
-        page_handler: AuthPageHandler<'a>,
         user_session_handler: UserSessionHandler<'a, IDB, SDB>,
-        settings: &'a IdentitySettings,
+        auth_config: &'a AuthConfig,
         token_service: &'a TokenService<IDB>,
+        session_service: &'a SessionService<SDB>,
     ) -> Self {
         Self {
-            page_handler,
             user_session_handler,
-            settings,
+            auth_config,
             token_service,
+            session_service,
         }
     }
 
+    /// Issue the credentials of the identity: an access token (by `issuance`) and a user session.
+    ///
+    /// The session has to be cleared of its credentials and external login by the caller. On failure the error comes
+    /// with the session as it is at that point, which is what the client has to be answered with.
     #[tracing::instrument(level = "debug", skip_all)]
-    pub async fn establish(
+    pub async fn issue(
         &self,
         identity: Identity,
         issuance: TokenIssuance,
         auth_session: AuthSession,
         fingerprint: &ClientFingerprint,
         site_info: &SiteInfo,
-        redirect_url: Option<&Url>,
-        error_url: Option<&Url>,
-    ) -> AuthPage {
+    ) -> Result<AuthSession, AuthenticationFailure> {
         assert!(auth_session.user_session().is_none(), "Session shall have been cleared");
         assert!(
             auth_session.external_login().is_none(),
@@ -82,21 +83,18 @@ where
                     None
                 };
                 tracing::debug!("Creating access token for identity: {}", identity.id);
-                let (token, token_info) = match self
+                let (token, token_info) = self
                     .token_service
                     .create_with_retry(
                         identity.id,
                         TokenKind::Access,
-                        &self.settings.token.ttl_access_token,
+                        &self.auth_config.auth_session.ttl_access_token,
                         Some(fingerprint),
                         None,
                         site_info,
                     )
                     .await
-                {
-                    Ok(result) => result,
-                    Err(err) => return self.page_handler.error(auth_session, err, error_url),
-                };
+                    .map_err(|err| failure(&auth_session, err))?;
                 auth_session
                     .with_access(Some(TokenCookie {
                         user_id: identity.id,
@@ -108,38 +106,73 @@ where
             }
         };
 
-        let auth_session = {
-            let user_session = match self
-                .user_session_handler
-                .create_user_session(&identity, fingerprint, site_info)
-                .await
-            {
-                Ok(Some(session)) => session,
-                Ok(None) => {
-                    tracing::warn!("User {} has been deleted during login", identity.id);
-                    return self.page_handler.error(
-                        auth_session.with_access(None),
-                        IdentityError::UserDeleted,
-                        error_url,
-                    );
-                }
-                Err(err) => return self.page_handler.error(auth_session, err, error_url),
-            };
-            auth_session.with_session(Some(user_session))
+        let Some(user_session) = self
+            .user_session_handler
+            .create_user_session(&identity, fingerprint, site_info)
+            .await
+            .map_err(|err| failure(&auth_session, err))?
+        else {
+            tracing::warn!("User {} has been deleted during login", identity.id);
+            return Err(AuthenticationFailure {
+                error: IdentityError::UserDeleted.into(),
+                auth_session: auth_session.with_access(None),
+            });
         };
 
         tracing::info!("Credentials established for: {}", identity.id);
-        self.page_handler.redirect(auth_session, redirect_url, None)
+        Ok(auth_session.with_session(Some(user_session)))
+    }
+
+    /// Clear the access token and revoke it (and the token it rotates out) from the token store.
+    #[tracing::instrument(level = "debug", skip_all)]
+    pub async fn revoke_access(&self, mut auth_session: AuthSession) -> AuthSession {
+        if let Some(token_cookie) = auth_session.take_access() {
+            if let Some(revoked_token) = &token_cookie.revoked_token {
+                if let Err(err) = self.token_service.delete(TokenKind::Access, revoked_token).await {
+                    tracing::error!("Failed to revoke access token: {err}");
+                }
+            }
+            if let Err(err) = self.token_service.delete(TokenKind::Access, &token_cookie.key).await {
+                tracing::error!("Failed to revoke access token: {err}");
+            }
+        }
+        auth_session
+    }
+
+    /// Clear the user session and revoke it from the session store.
+    #[tracing::instrument(level = "debug", skip_all)]
+    pub async fn revoke_session(&self, mut auth_session: AuthSession) -> AuthSession {
+        if let Some(session) = auth_session.take_session() {
+            if let Err(err) = self.session_service.remove(session.user_id, &session.key).await {
+                tracing::error!("Failed to revoke session for user {}: {err}", session.user_id);
+            }
+        }
+        auth_session
+    }
+
+    /// Revoke both the access token and the user session. A failing store is only logged, the client is not able to
+    /// do anything about it and the credentials expire anyway.
+    pub async fn revoke_all(&self, auth_session: AuthSession) -> AuthSession {
+        let auth_session = self.revoke_access(auth_session).await;
+        self.revoke_session(auth_session).await
+    }
+}
+
+/// A failure with a copy of the session as it is now.
+fn failure<E: Into<AuthError>>(auth_session: &AuthSession, error: E) -> AuthenticationFailure {
+    AuthenticationFailure {
+        error: error.into(),
+        auth_session: auth_session.clone(),
     }
 }
 
 impl AppState {
     pub fn credential_handler(&self) -> CredentialHandler<'_, PgIdentityDb, RedisSessionDb> {
         CredentialHandler::new(
-            self.auth_page_handler(),
             self.user_session_handler(),
-            self.settings(),
+            self.auth_config(),
             self.token_service(),
+            self.session_service(),
         )
     }
 }

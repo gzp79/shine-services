@@ -18,6 +18,9 @@ exclude = [
 	"crates/shine-game/fuzz",
 ]
 
+[workspace.lints.clippy]
+disallowed_methods = "deny"
+
 [workspace.package]
 edition = "2021"
 version = "0.1.0"
@@ -49,6 +52,7 @@ getrandom = "0.4"
 bcrypt = "0.19"
 regex = "1.12"
 regex-syntax = "0.8"
+psl = "2.1"
 harsh = "0.2"
 primal-check = "0.3"
 

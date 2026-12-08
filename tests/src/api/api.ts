@@ -168,6 +168,7 @@ export class ApiRequest<Q = void> {
     public headers: Record<string, string | undefined>;
     public params: ApiParams;
     public body?: Payload<Q>;
+    public form?: Record<string, string>;
 
     constructor(
         public readonly method: ApiMethod,
@@ -215,6 +216,12 @@ export class ApiRequest<Q = void> {
         return this;
     }
 
+    /** Send the data as an `application/x-www-form-urlencoded` body, like an HTML form does. */
+    withForm(data: Record<string, string>): ApiRequest<Q> {
+        this.form = data;
+        return this;
+    }
+
     private bodyJson(): string | undefined {
         if (this.body === undefined) {
             return undefined;
@@ -243,6 +250,9 @@ export class ApiRequest<Q = void> {
             if (data !== undefined) {
                 log(`Request body [${log_id}]: ${data}`);
             }
+            if (this.form !== undefined) {
+                log(`Request form [${log_id}]: ${JSON.stringify(this.form)}`);
+            }
         }
 
         let response;
@@ -252,7 +262,7 @@ export class ApiRequest<Q = void> {
                 break;
             }
             case 'post': {
-                response = await context.post(this.url, { headers, params: this.params, data });
+                response = await context.post(this.url, { headers, params: this.params, data, form: this.form });
                 break;
             }
             case 'put': {

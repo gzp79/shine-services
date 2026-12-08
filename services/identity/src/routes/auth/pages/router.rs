@@ -1,10 +1,12 @@
-use super::{
-    delete_user, email_login, guest_login, logout, oauth2_auth, oauth2_link, oauth2_login, oidc_auth, oidc_link,
-    oidc_login, token_login, validate,
-};
 use crate::{
     app_state::AppState,
-    routes::auth::{OAuth2Client, OIDCClient},
+    routes::auth::{
+        pages::{
+            delete_user, email_login, guest_login, logout, oauth2_auth, oauth2_link, oauth2_login, oidc_auth,
+            oidc_link, oidc_login, token_login, validate,
+        },
+        OAuth2Client, OIDCClient,
+    },
 };
 use axum::Extension;
 use std::sync::Arc;

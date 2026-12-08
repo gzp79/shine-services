@@ -2,47 +2,176 @@ use crate::{
     models::{Identity, Session, SessionError, SessionInfo, SessionUser},
     repositories::session::{redis::RedisSessionDbContext, Sessions},
 };
-use chrono::{DateTime, Duration, Utc};
-use redis::{AsyncCommands, ExistenceCheck, SetExpiry, SetOptions};
+use chrono::{DateTime, TimeZone, Utc};
+use redis::{AsyncCommands, Script};
 use serde::{Deserialize, Serialize};
-use shine_infra::{
-    db::redis::{RedisError, RedisJsonValue},
-    web::extracts::SiteInfo,
-};
+use shine_infra::{db::redis::RedisError, web::extracts::SiteInfo};
 use tracing::instrument;
 use uuid::Uuid;
 
-#[derive(Serialize, Deserialize, Debug, RedisJsonValue)]
+static CREATE_SCRIPT: std::sync::LazyLock<Script> = std::sync::LazyLock::new(|| {
+    Script::new(
+        r#"
+local now = redis.call('TIME')
+local now_ms = tonumber(now[1]) * 1000 + math.floor(tonumber(now[2]) / 1000)
+local hash = KEYS[1]
+local field = ARGV[1]
+local expiry_field = field .. ':expires_at'
+local max_field = field .. ':max_expires_at'
+-- a session key is never reused, not even by an expired entry that was not pruned yet
+if redis.call('HEXISTS', hash, field .. ':info') == 1 then return nil end
+-- the user's entries that are over are removed here, so abandoned sessions cannot pile up
+local values = redis.call('HGETALL', hash)
+for i = 1, #values, 2 do
+    if string.sub(values[i], -11) == ':expires_at' and tonumber(values[i + 1]) <= now_ms then
+        local other = string.sub(values[i], 1, #values[i] - 11)
+        redis.call('HDEL', hash, other .. ':info', other .. ':user', values[i], other .. ':max_expires_at')
+    end
+end
+local max_expiry = now_ms + tonumber(ARGV[5]) * 1000
+local new_expiry = math.min(now_ms + tonumber(ARGV[4]) * 1000, max_expiry)
+redis.call('HSET', hash,
+    field .. ':info', ARGV[2],
+    field .. ':user', ARGV[3],
+    expiry_field, new_expiry,
+    max_field, max_expiry)
+local life = new_expiry - now_ms
+if redis.call('PTTL', hash) < life then redis.call('PEXPIRE', hash, life) end
+return new_expiry
+"#,
+    )
+});
+
+static UPDATE_USER_SCRIPT: std::sync::LazyLock<Script> = std::sync::LazyLock::new(|| {
+    Script::new(
+        r#"
+local now = redis.call('TIME')
+local now_ms = tonumber(now[1]) * 1000 + math.floor(tonumber(now[2]) / 1000)
+local hash = KEYS[1]
+local field = ARGV[1]
+local expiry_field = field .. ':expires_at'
+local expiry = tonumber(redis.call('HGET', hash, expiry_field))
+local info = redis.call('HGET', hash, field .. ':info')
+if not expiry or expiry <= now_ms or not info then
+    redis.call('HDEL', hash, field .. ':info', field .. ':user', expiry_field, field .. ':max_expires_at')
+    return nil
+end
+redis.call('HSET', hash, field .. ':user', ARGV[2])
+return {info, expiry}
+"#,
+    )
+});
+
+// Like the update, and it starts the lifetime again: the only script that moves an expiry of an existing session.
+static REFRESH_SESSION_SCRIPT: std::sync::LazyLock<Script> = std::sync::LazyLock::new(|| {
+    Script::new(
+        r#"
+local now = redis.call('TIME')
+local now_ms = tonumber(now[1]) * 1000 + math.floor(tonumber(now[2]) / 1000)
+local hash = KEYS[1]
+local field = ARGV[1]
+local expiry_field = field .. ':expires_at'
+local max_field = field .. ':max_expires_at'
+local expiry = tonumber(redis.call('HGET', hash, expiry_field))
+local max_expiry = tonumber(redis.call('HGET', hash, max_field))
+local info = redis.call('HGET', hash, field .. ':info')
+-- a session without its cap cannot be proven to be within its maximum age: refuse it, as an expired one
+if not expiry or expiry <= now_ms or not info or not max_expiry then
+    redis.call('HDEL', hash, field .. ':info', field .. ':user', expiry_field, max_field)
+    return nil
+end
+expiry = math.min(now_ms + tonumber(ARGV[3]) * 1000, max_expiry)
+redis.call('HSET', hash, field .. ':user', ARGV[2], expiry_field, expiry)
+local life = expiry - now_ms
+if redis.call('PTTL', hash) < life then redis.call('PEXPIRE', hash, life) end
+return {info, expiry}
+"#,
+    )
+});
+
+static FIND_SESSION_SCRIPT: std::sync::LazyLock<Script> = std::sync::LazyLock::new(|| {
+    Script::new(
+        r#"
+local now = redis.call('TIME')
+local now_ms = tonumber(now[1]) * 1000 + math.floor(tonumber(now[2]) / 1000)
+local hash = KEYS[1]
+local field = ARGV[1]
+local info = redis.call('HGET', hash, field .. ':info')
+local user = redis.call('HGET', hash, field .. ':user')
+local expiry = tonumber(redis.call('HGET', hash, field .. ':expires_at'))
+if not info or not user or not expiry or expiry <= now_ms then return nil end
+return {info, user, expiry}
+"#,
+    )
+});
+
+static LIST_SESSIONS_SCRIPT: std::sync::LazyLock<Script> = std::sync::LazyLock::new(|| {
+    Script::new(
+        r#"
+local now = redis.call('TIME')
+local now_ms = tonumber(now[1]) * 1000 + math.floor(tonumber(now[2]) / 1000)
+local hash = KEYS[1]
+local values = redis.call('HGETALL', hash)
+local sessions = {}
+for i = 1, #values, 2 do
+    local expiry_field = values[i]
+    if string.sub(expiry_field, -11) == ':expires_at' then
+        local expiry = tonumber(values[i + 1])
+        local field = string.sub(expiry_field, 1, #expiry_field - 11)
+        if expiry <= now_ms then
+            redis.call('HDEL', hash, field .. ':info', field .. ':user', expiry_field, field .. ':max_expires_at')
+        else
+            local info = redis.call('HGET', hash, field .. ':info')
+            local user = redis.call('HGET', hash, field .. ':user')
+            if info and user then
+                table.insert(sessions, {field, info, user, expiry})
+            else
+                redis.call('HDEL', hash, field .. ':info', field .. ':user', expiry_field, field .. ':max_expires_at')
+            end
+        end
+    end
+end
+return sessions
+"#,
+    )
+});
+
+#[derive(Serialize, Deserialize, Debug)]
 #[serde(rename_all = "camelCase")]
-pub struct RedisSessionSentinel {
-    pub created_at: DateTime<Utc>,
-    pub fingerprint: String,
-    pub agent: String,
-    pub country: Option<String>,
-    pub region: Option<String>,
-    pub city: Option<String>,
+struct RedisSessionInfo {
+    created_at: DateTime<Utc>,
+    fingerprint: String,
+    agent: String,
+    country: Option<String>,
+    region: Option<String>,
+    city: Option<String>,
 }
 
-#[derive(Serialize, Deserialize, Debug, RedisJsonValue)]
+#[derive(Serialize, Deserialize, Debug)]
 #[serde(rename_all = "camelCase")]
 struct RedisSessionUser {
-    pub name: String,
-    pub is_email_confirmed: bool,
-    pub is_linked: bool,
-    pub roles: Vec<String>,
+    name: String,
+    is_email_confirmed: bool,
+    is_linked: bool,
+    roles: Vec<String>,
 }
 
-fn create_session_info(user_id: Uuid, key_hash: String, sentinel: RedisSessionSentinel) -> SessionInfo {
+fn session_hash_key(prefix: &str, user_id: Uuid) -> String {
+    let shard = user_id.as_bytes()[0] % 64;
+    format!("{prefix}session:{{{shard:02x}}}:{}", user_id.as_simple())
+}
+
+fn create_session_info(user_id: Uuid, key_hash: String, info: RedisSessionInfo) -> SessionInfo {
     SessionInfo {
-        created_at: sentinel.created_at,
+        created_at: info.created_at,
         user_id,
         key_hash,
-        fingerprint: sentinel.fingerprint,
+        fingerprint: info.fingerprint,
         site_info: SiteInfo {
-            agent: sentinel.agent,
-            country: sentinel.country,
-            region: sentinel.region,
-            city: sentinel.city,
+            agent: info.agent,
+            country: info.country,
+            region: info.region,
+            city: info.city,
         },
     }
 }
@@ -50,71 +179,81 @@ fn create_session_info(user_id: Uuid, key_hash: String, sentinel: RedisSessionSe
 fn create_session(
     user_id: Uuid,
     key_hash: String,
-    sentinel: RedisSessionSentinel,
-    user_data: RedisSessionUser,
-    expire_at: DateTime<Utc>,
-) -> Session {
-    Session {
-        info: create_session_info(user_id, key_hash, sentinel),
+    info: RedisSessionInfo,
+    user: RedisSessionUser,
+    expires_at_ms: i64,
+) -> Result<Session, SessionError> {
+    let expires_at = Utc
+        .timestamp_millis_opt(expires_at_ms)
+        .single()
+        .ok_or(SessionError::InvalidKey)?;
+    Ok(Session {
+        info: create_session_info(user_id, key_hash, info),
         user: SessionUser {
-            name: user_data.name,
-            is_email_confirmed: user_data.is_email_confirmed,
-            is_linked: user_data.is_linked,
-            roles: user_data.roles,
+            name: user.name,
+            is_email_confirmed: user.is_email_confirmed,
+            is_linked: user.is_linked,
+            roles: user.roles,
         },
-        expire_at,
-    }
+        expire_at: expires_at,
+    })
 }
 
 impl RedisSessionDbContext<'_> {
-    fn to_redis_keys(&self, user_id: Uuid, session_key_hash: &str) -> (String, String) {
-        let prefix = format!(
-            "{}session:{}:{}",
-            self.key_prefix,
-            user_id.as_simple(),
-            session_key_hash
-        );
-        let sentinel_key = format!("{prefix}:sentinel");
-        let key = format!("{prefix}:data");
-        (sentinel_key, key)
+    fn key_for_user(&self, user_id: Uuid) -> String {
+        session_hash_key(self.key_prefix, user_id)
     }
 
-    fn parse_redis_key<'k>(&self, key: &'k str) -> Result<(Uuid, &'k str, &'k str), SessionError> {
-        let user_and_key = match key.strip_prefix(&format!("{}session:", self.key_prefix)) {
-            Some(user_and_key) => user_and_key,
-            None => return Err(SessionError::InvalidKey),
+    /// Runs a script that rewrites the user data of an open session. The script returns the stored metadata too:
+    /// a second read could find the session deleted in between.
+    async fn rewrite_user_data(
+        &mut self,
+        script: &Script,
+        session_key_hash: &str,
+        identity: &Identity,
+        roles: &[String],
+        is_linked: bool,
+        ttl_seconds: Option<i64>,
+    ) -> Result<Option<Session>, SessionError> {
+        let user = RedisSessionUser {
+            name: identity.name.clone(),
+            is_email_confirmed: identity.is_email_confirmed,
+            is_linked,
+            roles: roles.to_vec(),
         };
-
-        // pattern: [prefix]session:user:key:[data|sentinel]
-        let mut parts = user_and_key.split(':');
-        let user = parts.next().ok_or(SessionError::InvalidKey)?;
-        let user = Uuid::parse_str(user).map_err(|_| SessionError::InvalidKey)?;
-        let key = parts.next().ok_or(SessionError::InvalidKey)?;
-        let role = parts.next().ok_or(SessionError::InvalidKey)?;
-        if !["data", "sentinel"].contains(&role) {
-            return Err(SessionError::InvalidKey);
+        let mut invocation = script.key(self.key_for_user(identity.id));
+        invocation
+            .arg(session_key_hash)
+            .arg(serde_json::to_string(&user).map_err(|err| SessionError::from(RedisError::RawError(err.into())))?);
+        if let Some(ttl_seconds) = ttl_seconds {
+            invocation.arg(ttl_seconds);
         }
-        if parts.next().is_some() {
-            return Err(SessionError::InvalidKey);
-        }
-
-        Ok((user, key, role))
-    }
-
-    async fn find_redis_keys(&mut self, user_id: Uuid) -> Result<Vec<String>, SessionError> {
-        let pattern = format!("{}session:{}:*", self.key_prefix, user_id.as_simple());
-
-        let mut keys = vec![];
-        let mut iter = self
-            .client
-            .scan_match::<String, _>(pattern)
+        let rewritten: Option<(String, i64)> = invocation
+            .invoke_async(&mut *self.client)
             .await
             .map_err(RedisError::RawError)?;
-        while let Some(key) = iter.next_item().await {
-            let key = key.map_err(RedisError::RawError)?;
-            keys.push(key);
-        }
-        Ok(keys)
+        let Some((info, expires_at_ms)) = rewritten else {
+            return Ok(None);
+        };
+        let info = serde_json::from_str(&info).map_err(|err| SessionError::from(RedisError::RawError(err.into())))?;
+        create_session(identity.id, session_key_hash.to_string(), info, user, expires_at_ms).map(Some)
+    }
+
+    async fn list_sessions(&mut self, user_id: Uuid) -> Result<Vec<Session>, SessionError> {
+        let raw: Vec<(String, String, String, i64)> = LIST_SESSIONS_SCRIPT
+            .key(self.key_for_user(user_id))
+            .invoke_async(&mut *self.client)
+            .await
+            .map_err(RedisError::RawError)?;
+        raw.into_iter()
+            .map(|(key_hash, info, user, expires_at_ms)| {
+                let info =
+                    serde_json::from_str(&info).map_err(|err| SessionError::from(RedisError::RawError(err.into())))?;
+                let user =
+                    serde_json::from_str(&user).map_err(|err| SessionError::from(RedisError::RawError(err.into())))?;
+                create_session(user_id, key_hash, info, user, expires_at_ms)
+            })
+            .collect()
     }
 }
 
@@ -130,116 +269,51 @@ impl Sessions for RedisSessionDbContext<'_> {
         roles: Vec<String>,
         is_linked: bool,
     ) -> Result<Session, SessionError> {
-        let (sentinel_key, key) = self.to_redis_keys(identity.id, &session_key_hash);
-        tracing::debug!("Storing session, user:[{}]", identity.id);
-        tracing::trace!("Storing session, sentinel:[{sentinel_key}], data:[{key}]");
-
-        // Session management in redis:
-        // The initial step involves attempting to create a sentinel using a unique key. If this operation
-        // fails, it indicates an exceptionally rare key conflict scenario, and the login process should be
-        // restarted (although the likelihood of this occurring is extremely low).
-        // Once created, this sentinel takes on the responsibility of managing the session's lifespan.
-        // It remains immutable having some expiration time. The expiration time is extended on each access.
-        // Session data is stored within a different key. To access the current session data, one must retrieve
-        // both the sentinel and the data. If either of them has expired or is missing, the session is considered
-        // expired. For instance, during a logout (when the session is deleted), it is possible to have a
-        // concurrent update resulting in a removed sentinel, but a new session data is still present.
-        // So having both the sentinel and the data ensures that the session
-        // cannot be extended beyond the default period. Nevertheless, this situation may result in
-        // lingering session data, but the expiration mechanism guarantees their eventual deletion.
-
-        let sentinel = RedisSessionSentinel {
+        let key = self.key_for_user(identity.id);
+        let info = RedisSessionInfo {
             created_at,
-            fingerprint: fingerprint.to_string(),
+            fingerprint,
             agent: site_info.agent.clone(),
             country: site_info.country.clone(),
             region: site_info.region.clone(),
             city: site_info.city.clone(),
         };
-
-        let created: Option<()> = {
-            let options = SetOptions::default()
-                .conditional_set(ExistenceCheck::NX)
-                .with_expiration(SetExpiry::EX(self.ttl_session as u64));
-
-            self.client
-                .set_options(&sentinel_key, &sentinel, options)
-                .await
-                .map_err(RedisError::RawError)?
+        let user = RedisSessionUser {
+            name: identity.name.clone(),
+            is_email_confirmed: identity.is_email_confirmed,
+            is_linked,
+            roles,
         };
-        if created.is_some() {
-            let data = RedisSessionUser {
-                name: identity.name.clone(),
-                is_email_confirmed: identity.is_email_confirmed,
-                is_linked,
-                roles,
-            };
-            let _: Option<()> = {
-                let options = SetOptions::default().with_expiration(SetExpiry::EX(self.ttl_session as u64));
-
-                self.client
-                    .set_options(&key, &data, options)
-                    .await
-                    .map_err(RedisError::RawError)?
-            };
-
-            Ok(Session {
-                info: SessionInfo {
-                    created_at,
-                    user_id: identity.id,
-                    key_hash: session_key_hash,
-                    fingerprint: sentinel.fingerprint,
-                    site_info: site_info.clone(),
-                },
-                user: SessionUser {
-                    name: data.name,
-                    is_email_confirmed: data.is_email_confirmed,
-                    is_linked: data.is_linked,
-                    roles: data.roles,
-                },
-                expire_at: Utc::now() + Duration::seconds(self.ttl_session),
-            })
-        } else {
+        let expires_at_ms: Option<i64> = CREATE_SCRIPT
+            .key(key)
+            .arg(&session_key_hash)
+            .arg(serde_json::to_string(&info).map_err(|err| SessionError::from(RedisError::RawError(err.into())))?)
+            .arg(serde_json::to_string(&user).map_err(|err| SessionError::from(RedisError::RawError(err.into())))?)
+            .arg(self.ttl_session)
+            .arg(self.max_age_session)
+            .invoke_async(&mut *self.client)
+            .await
+            .map_err(RedisError::RawError)?;
+        let Some(expires_at_ms) = expires_at_ms else {
             tracing::warn!("Session key conflict, user:[{}]", identity.id);
-            Err(SessionError::KeyConflict)
-        }
+            return Err(SessionError::KeyConflict);
+        };
+        create_session(identity.id, session_key_hash, info, user, expires_at_ms)
     }
 
     #[instrument(level = "info", skip_all, fields(user_id = %user_id))]
     async fn find_all_session_hashes_by_user(&mut self, user_id: Uuid) -> Result<Vec<String>, SessionError> {
-        let keys = self.find_redis_keys(user_id).await?;
-
-        let mut key_hashes = vec![];
-
-        for key in keys {
-            let (key_user_id, key_session_key_hash, key_role) = self.parse_redis_key(&key)?;
-            assert_eq!(key_user_id, user_id);
-            if key_role == "data" {
-                // we care only for the data keys
-                key_hashes.push(key_session_key_hash.to_owned());
-            }
-        }
-
-        Ok(key_hashes)
+        Ok(self
+            .list_sessions(user_id)
+            .await?
+            .into_iter()
+            .map(|session| session.info.key_hash)
+            .collect())
     }
 
     #[instrument(level = "info", skip_all, fields(user_id = %user_id))]
     async fn find_all_sessions_by_user(&mut self, user_id: Uuid) -> Result<Vec<Session>, SessionError> {
-        let keys = self.find_redis_keys(user_id).await?;
-
-        let mut sessions = vec![];
-
-        for key in keys {
-            let (key_user_id, key_session_key_hash, key_role) = self.parse_redis_key(&key)?;
-            assert_eq!(key_user_id, user_id);
-            if key_role == "sentinel" {
-                if let Some(session) = self.find_session_by_hash(user_id, key_session_key_hash).await? {
-                    sessions.push(session);
-                }
-            }
-        }
-
-        Ok(sessions)
+        self.list_sessions(user_id).await
     }
 
     #[instrument(level = "info", skip_all, fields(user_id = %user_id))]
@@ -248,43 +322,20 @@ impl Sessions for RedisSessionDbContext<'_> {
         user_id: Uuid,
         session_key_hash: &str,
     ) -> Result<Option<Session>, SessionError> {
-        let (sentinel_key, key) = self.to_redis_keys(user_id, session_key_hash);
-        tracing::debug!("Finding session, user:[{user_id}]");
-
-        // query sentinel and the available data versions
-        let (sentinel, sentinel_ttl, data, data_ttl): (
-            Option<RedisSessionSentinel>,
-            Option<i64>,
-            Option<RedisSessionUser>,
-            Option<i64>,
-        ) = redis::pipe()
-            .get(&sentinel_key)
-            .ttl(&sentinel_key)
-            .get(&key)
-            .ttl(&key)
-            .query_async(&mut *self.client)
+        let raw: Option<(String, String, i64)> = FIND_SESSION_SCRIPT
+            .key(self.key_for_user(user_id))
+            .arg(session_key_hash)
+            .invoke_async(&mut *self.client)
             .await
             .map_err(RedisError::RawError)?;
-
-        let (sentinel, sentinel_ttl) = match (sentinel, sentinel_ttl) {
-            (Some(sentinel), Some(sentinel_ttl)) => (sentinel, sentinel_ttl),
-            _ => return Ok(None),
-        };
-        let (data, data_ttl) = match (data, data_ttl) {
-            (Some(data), Some(data_ttl)) => (data, data_ttl),
-            _ => return Ok(None),
-        };
-
-        let ttl = sentinel_ttl.min(data_ttl);
-        let expire_at = Utc::now() + Duration::seconds(ttl);
-
-        Ok(Some(create_session(
-            user_id,
-            session_key_hash.to_string(),
-            sentinel,
-            data,
-            expire_at,
-        )))
+        raw.map(|(info, user, expires_at_ms)| {
+            let info =
+                serde_json::from_str(&info).map_err(|err| SessionError::from(RedisError::RawError(err.into())))?;
+            let user =
+                serde_json::from_str(&user).map_err(|err| SessionError::from(RedisError::RawError(err.into())))?;
+            create_session(user_id, session_key_hash.to_string(), info, user, expires_at_ms)
+        })
+        .transpose()
     }
 
     #[instrument(level = "info", skip_all, fields(user_id = %identity.id))]
@@ -295,43 +346,44 @@ impl Sessions for RedisSessionDbContext<'_> {
         roles: &[String],
         is_linked: bool,
     ) -> Result<Option<Session>, SessionError> {
-        let (sentinel_key, key) = self.to_redis_keys(identity.id, session_key_hash);
-        tracing::debug!("Updating session, user:[{}]", identity.id);
-        tracing::trace!("Updating session, sentinel:[{sentinel_key}], data:[{key}]");
+        self.rewrite_user_data(&UPDATE_USER_SCRIPT, session_key_hash, identity, roles, is_linked, None)
+            .await
+    }
 
-        let is_open = self.client.exists(sentinel_key).await.map_err(RedisError::RawError)?;
-        if is_open {
-            // an update on the session extends the expiration time
-            let data = RedisSessionUser {
-                name: identity.name.clone(),
-                is_email_confirmed: identity.is_email_confirmed,
-                is_linked,
-                roles: roles.to_vec(),
-            };
-            redis::pipe()
-                .expire(&key, self.ttl_session)
-                .set(&key, &data)
-                .expire(&key, self.ttl_session)
-                .ignore()
-                .query_async::<()>(&mut *self.client)
-                .await
-                .map_err(RedisError::RawError)?;
-            self.find_session_by_hash(identity.id, session_key_hash).await
-        } else {
-            // sentinel is gone, session is closed.
-            Ok(None)
-        }
+    #[instrument(level = "info", skip_all, fields(user_id = %identity.id))]
+    async fn refresh_session_by_hash(
+        &mut self,
+        session_key_hash: &str,
+        identity: &Identity,
+        roles: &[String],
+        is_linked: bool,
+    ) -> Result<Option<Session>, SessionError> {
+        let ttl_seconds = Some(self.ttl_session);
+        self.rewrite_user_data(
+            &REFRESH_SESSION_SCRIPT,
+            session_key_hash,
+            identity,
+            roles,
+            is_linked,
+            ttl_seconds,
+        )
+        .await
     }
 
     #[instrument(level = "info", skip_all, fields(user_id = %user_id))]
     async fn delete_session_by_hash(&mut self, user_id: Uuid, session_key_hash: &str) -> Result<(), SessionError> {
-        let (sentinel_key, key) = self.to_redis_keys(user_id, session_key_hash);
-        tracing::debug!("Removing session, user:[{user_id}]");
-
-        // todo: https://github.com/redis-rs/redis-rs/issues/1228, https://github.com/redis-rs/redis-rs/issues/1322
-        () = self
+        let key = self.key_for_user(user_id);
+        let _: i32 = self
             .client
-            .del(&[sentinel_key, key])
+            .hdel(
+                key,
+                &[
+                    format!("{session_key_hash}:info"),
+                    format!("{session_key_hash}:user"),
+                    format!("{session_key_hash}:expires_at"),
+                    format!("{session_key_hash}:max_expires_at"),
+                ],
+            )
             .await
             .map_err(RedisError::RawError)?;
         Ok(())
@@ -339,14 +391,8 @@ impl Sessions for RedisSessionDbContext<'_> {
 
     #[instrument(level = "info", skip_all, fields(user_id = %user_id))]
     async fn delete_all_sessions_by_user(&mut self, user_id: Uuid) -> Result<(), SessionError> {
-        let keys = self.find_redis_keys(user_id).await?;
-
-        if !keys.is_empty() {
-            tracing::debug!("Removing all sessions, user:[{user_id}], keys: {}", keys.len());
-            // todo: https://github.com/redis-rs/redis-rs/issues/1228, https://github.com/redis-rs/redis-rs/issues/1322
-            () = self.client.del(keys).await.map_err(RedisError::RawError)?;
-        }
-
+        let key = self.key_for_user(user_id);
+        let _: i32 = self.client.del(key).await.map_err(RedisError::RawError)?;
         Ok(())
     }
 }

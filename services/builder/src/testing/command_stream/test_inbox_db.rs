@@ -1,6 +1,6 @@
 use crate::repositories::command_inbox::{redis::RedisCommandInboxDb, CommandInboxDb, InboxId, InboxWake};
 use shine_game::replica::StreamId;
-use shine_infra_testing::db::redis::TestRedis;
+use shine_infra_testing::db::redis::{RedisUser, TestRedis};
 use std::time::Duration;
 use tokio::{
     sync::mpsc,
@@ -21,7 +21,7 @@ impl TestInbox {
     }
 
     pub async fn from_env_with_ttl(ttl_seconds: u64) -> TestInbox {
-        let redis = TestRedis::from_env().await;
+        let redis = TestRedis::builder().user(RedisUser::Builder).connect().await;
         Self::new(redis, ttl_seconds).await
     }
 

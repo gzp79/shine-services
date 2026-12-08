@@ -1,7 +1,13 @@
 use crate::{
     models::IdentityError,
     repositories::{
-        identity::{pg::PgIdentityBuildError, IdentityDb, IdentityDbContext},
+        identity::{
+            pg::{
+                PgExternalLinksStatements, PgIdSequencesStatements, PgIdentitiesStatements, PgIdentityBuildError,
+                PgRolesStatements, PgTokensStatements,
+            },
+            IdentityDb, IdentityDbContext,
+        },
         EmailProtectionConfig,
     },
 };
@@ -11,10 +17,6 @@ use shine_infra::{
     db::postgres::{PgConnectionPool, PgError, PgPooledConnection},
 };
 use std::sync::Arc;
-
-use super::{
-    PgExternalLinksStatements, PgIdSequencesStatements, PgIdentitiesStatements, PgRolesStatements, PgTokensStatements,
-};
 
 pub struct PgIdentityDbContext<'c> {
     pub(in crate::repositories::identity::pg) client: PgPooledConnection<'c>,

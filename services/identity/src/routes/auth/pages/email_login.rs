@@ -1,7 +1,8 @@
 use crate::{
     app_state::AppState,
-    handlers::AuthPage,
-    routes::auth::{AuthError, AuthPageRequest, AuthSession},
+    handlers::{AuthPage, PageResultExt},
+    models::AuthSession,
+    routes::auth::AuthPageRequest,
 };
 use axum::extract::State;
 use serde::Deserialize;
@@ -20,11 +21,19 @@ use validator::Validate;
 #[derive(Debug, Deserialize, Validate, IntoParams)]
 #[serde(rename_all = "camelCase")]
 pub struct QueryParams {
+    /// The email address of the user attempting to log in.
     email: Email,
+    /// Where the user lands after the login is completed with the link of the email.
     redirect_url: Option<Url>,
+    /// Where the user is sent if something went wrong.
     error_url: Option<Url>,
+    /// Where the user is sent once the email is on its way, to wait for the login link.
+    pending_url: Url,
+    /// Whether the user wants to be remembered across sessions.
     remember_me: Option<bool>,
+    /// The CAPTCHA response provided by the client.
     captcha: Option<String>,
+    /// The language preference of the user.
     lang: Option<Language>,
 }
 
@@ -45,35 +54,24 @@ pub async fn email_login(
     query: Result<ValidatedQuery<QueryParams>, ErrorResponse<InputError>>,
     auth_session: AuthSession,
     site_info: SiteInfo,
-) -> AuthPage {
-    // 1. Create request helper
+) -> Result<AuthPage, AuthPage> {
     let req = AuthPageRequest::new(&state, auth_session);
 
-    // 2. Validate query
-    let query = match req.validate_query(query) {
-        Ok(q) => q,
-        Err(page) => return page,
-    };
+    let query = req.validate_query(query)?;
+    req.validate_redirect_urls(
+        &[
+            ("redirectUrl", query.redirect_url.as_ref()),
+            ("pendingUrl", Some(&query.pending_url)),
+        ],
+        query.error_url.as_ref(),
+    )?;
+    req.validate_captcha(query.captcha.as_deref(), query.error_url.as_ref())
+        .await?;
 
-    // 3. Validate redirect URLs
-    if let Some(page) = req.validate_redirect_urls(query.redirect_url.as_ref(), query.error_url.as_ref()) {
-        return page;
-    }
-
-    // 4. Validate captcha
-    if let Some(page) = req
-        .validate_captcha(query.captcha.as_deref(), query.error_url.as_ref())
-        .await
-    {
-        return page;
-    }
-
-    // 5. Clear auth state
     tracing::debug!("Email login flow triggered...");
     let req = req.clear_auth_state().await;
 
-    // 6. Business logic
-    let identity = match state
+    let identity = state
         .email_auth_handler()
         .send_login_email(
             &query.email,
@@ -83,12 +81,8 @@ pub async fn email_login(
             query.lang,
         )
         .await
-    {
-        Ok(identity) => identity,
-        Err(err) => return req.error_page(err, query.error_url.as_ref()),
-    };
-
-    // 7. Return response
+        .or_page(&req, query.error_url.as_ref())?;
     tracing::info!("Email flow completed for: {}", identity.id);
-    req.error_page(AuthError::EmailLogin, query.error_url.as_ref())
+
+    Ok(req.into_redirect_page(Some(&query.pending_url)))
 }

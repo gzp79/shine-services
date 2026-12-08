@@ -1,5 +1,9 @@
-use super::{api, pages, AuthSessionMeta, OAuth2Client, OIDCClient};
-use crate::{app_config::AppConfig, app_state::AppState};
+use crate::{
+    app_config::AppConfig,
+    app_state::AppState,
+    models::AuthSessionMeta,
+    routes::auth::{api, pages, OAuth2Client, OIDCClient},
+};
 use anyhow::Error as AnyError;
 use shine_infra::web::WebAppConfig;
 use utoipa_axum::router::OpenApiRouter;
@@ -12,9 +16,9 @@ pub struct AuthRouter {
 
 impl AuthRouter {
     pub async fn new(config: &WebAppConfig<AppConfig>) -> Result<Self, AnyError> {
-        let config_auth = &config.feature.auth;
+        let config_auth = &config.feature().auth;
 
-        let auth_session_meta = AuthSessionMeta::new(config)?;
+        let auth_session_meta = AuthSessionMeta::from_config(config)?;
 
         let mut oauth2_clients = Vec::new();
         for (provider, provider_config) in &config_auth.oauth2 {

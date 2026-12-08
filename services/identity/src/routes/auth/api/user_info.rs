@@ -3,7 +3,7 @@ use axum::{extract::State, Extension, Json};
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 use shine_infra::{
-    session::CheckedCurrentUser,
+    session::{CheckedCurrentUser, CurrentUser},
     web::{
         extracts::ValidatedQuery,
         responses::{IntoProblemResponse, Problem, ProblemConfig, ProblemResponse},
@@ -50,6 +50,31 @@ pub struct CurrentUserInfo {
     details: Option<CurrentUserInfoDetails>,
 }
 
+/// How long the session has been open and how long it still lives, in seconds.
+fn session_times(user: &CurrentUser) -> (u64, u64) {
+    let session_length = (Utc::now() - user.session_start).num_seconds().max(0) as u64;
+    let remaining_session_time = (user.session_end - Utc::now()).num_seconds().max(0) as u64;
+    (session_length, remaining_session_time)
+}
+
+impl CurrentUserInfo {
+    /// What the session knows about its user, without any database read.
+    pub(super) fn from_session(user: CurrentUser) -> Self {
+        let (session_length, remaining_session_time) = session_times(&user);
+        CurrentUserInfo {
+            user_id: user.user_id,
+            name: user.name,
+            is_email_confirmed: user.is_email_confirmed,
+            is_linked: user.is_linked,
+            is_guest: !user.is_email_confirmed && !user.is_linked,
+            roles: user.roles,
+            session_length,
+            remaining_session_time,
+            details: None,
+        }
+    }
+}
+
 /// Get the information about the current user. The cookie is not accessible
 /// from javascript, thus this endpoint can be used to get details about the current user.
 #[utoipa::path(
@@ -71,28 +96,13 @@ pub async fn get_user_info(
 ) -> Result<Json<CurrentUserInfo>, ProblemResponse> {
     let method = query.method.unwrap_or(GetUserInfoMode::Fast);
 
-    let session_length = (Utc::now() - user.session_start).num_seconds().max(0) as u64;
-    let remaining_session_time = (user.session_end - Utc::now()).num_seconds().max(0) as u64;
-
     let info = match method {
         // read the user info from the session
-        GetUserInfoMode::Fast => {
-            let user = user.into_user();
-            CurrentUserInfo {
-                user_id: user.user_id,
-                name: user.name,
-                is_email_confirmed: user.is_email_confirmed,
-                is_linked: user.is_linked,
-                is_guest: !user.is_email_confirmed && !user.is_linked,
-                roles: user.roles,
-                session_length,
-                remaining_session_time,
-                details: None,
-            }
-        }
+        GetUserInfoMode::Fast => CurrentUserInfo::from_session(user.into_user()),
 
         // read the user info from the database
         GetUserInfoMode::Full | GetUserInfoMode::FullWithRefresh => {
+            let (session_length, remaining_session_time) = session_times(&user);
             let user_info = state
                 .user_session_handler()
                 .get_user_info(user.user_id)

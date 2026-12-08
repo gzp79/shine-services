@@ -1,12 +1,11 @@
 use crate::{
     app_state::AppState,
-    handlers::{AuthPage, AuthPageHandler},
-    models::TokenKind,
+    handlers::{AuthPage, AuthPageRenderer, PageResultExt},
+    models::{AuthSession, TokenKind},
     repositories::{
         identity::{pg::PgIdentityDb, IdentityDb},
         session::{redis::RedisSessionDb, SessionDb},
     },
-    routes::auth::AuthSession,
     services::{SessionService, TokenService},
 };
 use url::Url;
@@ -19,7 +18,7 @@ where
     IDB: IdentityDb,
     SDB: SessionDb,
 {
-    page_handler: AuthPageHandler<'a>,
+    page_renderer: AuthPageRenderer<'a>,
     token_service: &'a TokenService<IDB>,
     session_service: &'a SessionService<SDB>,
 }
@@ -30,12 +29,12 @@ where
     SDB: SessionDb,
 {
     pub fn new(
-        page_handler: AuthPageHandler<'a>,
+        page_renderer: AuthPageRenderer<'a>,
         token_service: &'a TokenService<IDB>,
         session_service: &'a SessionService<SDB>,
     ) -> Self {
         Self {
-            page_handler,
+            page_renderer,
             token_service,
             session_service,
         }
@@ -48,22 +47,19 @@ where
         terminate_all: bool,
         redirect_url: Option<&Url>,
         error_url: Option<&Url>,
-    ) -> AuthPage {
+    ) -> Result<AuthPage, AuthPage> {
         if let Some((user_id, session_key)) = auth_session.user_session().map(|u| (u.user_id, u.key)) {
             match terminate_all {
                 true => {
                     tracing::debug!("Removing all the (non-api-key) tokens for user {user_id}");
                     //remove all non-api-key tokens
-                    if let Err(err) = self
-                        .token_service
+                    self.token_service
                         .delete_all_by_user(
                             user_id,
                             &[TokenKind::Access, TokenKind::SingleAccess, TokenKind::EmailAccess],
                         )
                         .await
-                    {
-                        return self.page_handler.error(auth_session, err, error_url);
-                    }
+                        .or_page_with(&self.page_renderer, &auth_session, error_url)?;
 
                     tracing::debug!("Removing all the session for user {user_id}");
                     if let Err(err) = self.session_service.remove_all(user_id).await {
@@ -74,9 +70,10 @@ where
                     tracing::debug!("Removing remember me token for user, if cookie is present {user_id}");
                     if let Some(token) = auth_session.access().map(|t| t.key.clone()) {
                         tracing::debug!("Removing token for user {user_id}");
-                        if let Err(err) = self.token_service.delete(TokenKind::Access, &token).await {
-                            return self.page_handler.error(auth_session, err, error_url);
-                        }
+                        self.token_service
+                            .delete(TokenKind::Access, &token)
+                            .await
+                            .or_page_with(&self.page_renderer, &auth_session, error_url)?;
                     }
 
                     tracing::debug!("Removing session for user {user_id}");
@@ -89,12 +86,12 @@ where
         }
 
         let response_session = auth_session.cleared();
-        self.page_handler.redirect(response_session, redirect_url, None)
+        Ok(self.page_renderer.redirect(response_session, redirect_url))
     }
 }
 
 impl AppState {
     pub fn logout_handler(&self) -> LogoutHandler<'_, PgIdentityDb, RedisSessionDb> {
-        LogoutHandler::new(self.auth_page_handler(), self.token_service(), self.session_service())
+        LogoutHandler::new(self.auth_page_renderer(), self.token_service(), self.session_service())
     }
 }

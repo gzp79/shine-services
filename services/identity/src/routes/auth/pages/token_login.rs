@@ -1,7 +1,8 @@
 use crate::{
     app_state::AppState,
-    handlers::{AuthPage, AuthenticationSuccess, TokenIssuance},
-    routes::auth::{AuthPageRequest, AuthSession},
+    handlers::{AuthPage, FailureResultExt, TokenIssuance},
+    models::{AuthSession, AuthenticationSuccess},
+    routes::auth::AuthPageRequest,
 };
 use axum::extract::State;
 use axum_extra::{
@@ -47,29 +48,26 @@ pub async fn token_login(
     auth_session: AuthSession,
     fingerprint: ClientFingerprint,
     site_info: SiteInfo,
-) -> AuthPage {
+) -> Result<AuthPage, AuthPage> {
     let req = AuthPageRequest::new(&state, auth_session);
 
-    let query = match req.validate_query(query) {
-        Ok(q) => q,
-        Err(page) => return page,
-    };
-
-    if let Some(page) = req.validate_redirect_urls(query.redirect_url.as_ref(), query.error_url.as_ref()) {
-        return page;
-    }
+    let query = req.validate_query(query)?;
+    req.validate_redirect_urls(
+        &[("redirectUrl", query.redirect_url.as_ref())],
+        query.error_url.as_ref(),
+    )?;
 
     let auth_session = req.into_auth_session().with_external_login(None);
+    let page_renderer = state.auth_page_renderer();
 
     let AuthenticationSuccess {
         identity,
         create_access_token,
         auth_session,
         rotated_token,
-    } = match state
-        .auth_handler()
+    } = state
+        .authentication_handler()
         .authenticate_user(
-            &state,
             query.token.as_deref(),
             query.remember_me.unwrap_or(false),
             query.captcha.as_deref(),
@@ -78,14 +76,7 @@ pub async fn token_login(
             &fingerprint,
         )
         .await
-    {
-        Ok(success) => success,
-        Err(failure) => {
-            return state
-                .auth_page_handler()
-                .error(failure.auth_session, failure.error, query.error_url.as_ref());
-        }
-    };
+        .or_failure_page(&page_renderer, query.error_url.as_ref())?;
 
     let issuance = match (create_access_token, rotated_token) {
         (false, _) => TokenIssuance::Skip,
@@ -93,16 +84,11 @@ pub async fn token_login(
         (true, Some(t)) => TokenIssuance::Rotate(t),
     };
 
-    state
+    let auth_session = state
         .credential_handler()
-        .establish(
-            identity,
-            issuance,
-            auth_session,
-            &fingerprint,
-            &site_info,
-            query.redirect_url.as_ref(),
-            query.error_url.as_ref(),
-        )
+        .issue(identity, issuance, auth_session, &fingerprint, &site_info)
         .await
+        .or_failure_page(&page_renderer, query.error_url.as_ref())?;
+
+    Ok(page_renderer.redirect(auth_session, query.redirect_url.as_ref()))
 }

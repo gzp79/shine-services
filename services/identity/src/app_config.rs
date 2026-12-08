@@ -1,24 +1,48 @@
 use crate::repositories::DBConfig;
+use regex::bytes::Regex;
 use serde::{Deserialize, Serialize};
-use shine_infra::web::FeatureConfig;
-use std::collections::{HashMap, HashSet};
+use shine_core::validation::{duration_range, non_zero_duration};
+use shine_infra::{serde::duration, web::FeatureConfig};
+use std::{
+    collections::{HashMap, HashSet},
+    time::Duration,
+};
 use url::Url;
 use validator::Validate;
 
-#[derive(Clone, Debug, Serialize, Deserialize)]
+#[derive(Clone, Debug, Serialize, Deserialize, Validate)]
 #[serde(rename_all = "camelCase")]
 pub struct AuthSessionConfig {
     pub external_login_cookie_secret: String,
     pub token_cookie_secret: String,
+    /// Secret salt of the CSRF token key, derived together with the session secret. It is not set in the
+    /// config files of the deployed stages, it comes from the secrets.
+    #[validate(length(min = 16))]
+    pub csrf_salt: String,
+    /// The time to live of a CSRF token in seconds. A form has to be posted within this time of getting its token.
+    #[serde(default = "duration::seconds::<1800>", with = "duration::seconds")]
+    #[validate(custom(function = "non_zero_duration"))]
+    pub ttl_csrf_token: Duration,
 
     /// The maximum time to live for an access (remember me) token in seconds
-    pub ttl_access_token: usize,
+    #[serde(with = "duration::seconds")]
+    #[validate(custom(function = "duration_range::<10, 2_592_000>"))]
+    pub ttl_access_token: Duration,
     /// The maximum time to live for a single access (one-time-use) token in seconds
-    pub ttl_single_access: usize,
+    #[serde(with = "duration::seconds")]
+    #[validate(custom(function = "duration_range::<10, 2_592_000>"))]
+    pub ttl_single_access: Duration,
     /// The maximum time to live for an api-key in seconds
-    pub ttl_api_key: usize,
+    #[serde(with = "duration::seconds")]
+    #[validate(custom(function = "duration_range::<10, 315_360_000>"))]
+    pub ttl_api_key: Duration,
     /// The maximum time to live for an email login in seconds
-    pub ttl_email_token: usize,
+    #[serde(with = "duration::seconds")]
+    #[validate(custom(function = "duration_range::<10, 2_592_000>"))]
+    pub ttl_email_token: Duration,
+    /// The maximum age of a session in seconds since its creation, however often it is refreshed
+    #[serde(default = "duration::seconds::<604800>", with = "duration::seconds")]
+    pub ttl_session_max: Duration,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Deserialize, Serialize)]
@@ -53,8 +77,9 @@ pub struct OIDCConfig {
     pub ttl_client: Option<usize>,
 }
 
-#[derive(Clone, Debug, Serialize, Deserialize)]
+#[derive(Clone, Debug, Serialize, Deserialize, Validate)]
 #[serde(rename_all = "camelCase")]
+#[validate(schema(function = "AuthConfig::validate_auth_config"))]
 pub struct AuthConfig {
     /// The name of the application
     pub app_name: String,
@@ -70,7 +95,8 @@ pub struct AuthConfig {
     pub auth_base_url: Url,
 
     /// A list of regex patterns for allowed redirect URLs.
-    pub allowed_redirect_urls: Vec<String>,
+    #[serde(with = "shine_infra::serde::anchored")]
+    pub allowed_redirect_urls: Vec<Regex>,
 
     /// Hash of the master key to manage user roles. In production once a user is created it's highly
     /// recommended to disable this feature.
@@ -78,6 +104,7 @@ pub struct AuthConfig {
 
     /// Authentication related cookie configuration.
     #[serde(flatten)]
+    #[validate(nested)]
     pub auth_session: AuthSessionConfig,
 
     /// The time interval before redirecting the user from embedded pages. If not provided, no redirection occurs,
@@ -93,6 +120,14 @@ pub struct AuthConfig {
 }
 
 impl AuthConfig {
+    fn validate_auth_config(config: &AuthConfig) -> Result<(), validator::ValidationError> {
+        if config.allowed_redirect_urls.is_empty() {
+            return Err(validator::ValidationError::new("allowedRedirectUrls")
+                .with_message("allowedRedirectUrls must not be empty".into()));
+        }
+        Ok(())
+    }
+
     pub fn collect_providers(&self) -> Vec<String> {
         let mut providers = Vec::new();
         providers.extend(self.openid.keys().cloned());
@@ -140,6 +175,7 @@ pub enum MailerConfig {
 pub struct AppConfig {
     pub db: DBConfig,
     pub name: AutoNameConfig,
+    #[validate(nested)]
     pub auth: AuthConfig,
     pub mailer: MailerConfig,
 }

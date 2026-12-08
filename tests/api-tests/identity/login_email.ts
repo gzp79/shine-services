@@ -9,18 +9,10 @@ import assert from 'assert';
 import { randomUUID } from 'crypto';
 
 async function checkLoginResponse(response: ApiResponse, api: Api): Promise<ApiResponse> {
+    // a started flow is not an error: plain redirect to the pending page, nothing to parse for the client
     const text = await response.text();
-    expect(getPageRedirectUrl(text)).toEqual(
-        createUrl(api.auth.defaultRedirects.errorUrl, { errorType: 'auth-email-login' })
-    );
-    expect(getPageProblem(text)).toEqual(
-        expect.objectContaining({
-            type: 'auth-email-login',
-            status: 202,
-            extension: null,
-            sensitive: null
-        })
-    );
+    expect(getPageRedirectUrl(text)).toEqual(api.auth.defaultRedirects.pendingUrl);
+    expect(getPageProblem(text)).toBeNull();
     return response;
 }
 
@@ -100,6 +92,56 @@ test.describe('Login with email for guest', () => {
         expect(cookies.tid).toBeClearCookie();
         expect(cookies.sid).toBeClearCookie();
         expect(cookies.eid).toBeClearCookie();
+    });
+
+    test('Login with a pending url shall redirect there without an error type', async ({ api }) => {
+        const targetEmailAddress = `${randomUUID()}@example.com`;
+        const pendingUrl = 'https://pending.local.scytta.com/check-your-mail';
+
+        const mailPromise = mock.waitMail();
+        const response = await api.auth
+            .loginWithEmailRequest(targetEmailAddress, false, null)
+            .withParams({ pendingUrl });
+        const mail = await mailPromise;
+        expect(response).toHaveStatus(200);
+        expect(mail).toHaveMailTo(targetEmailAddress);
+
+        // a started flow is not an error: plain redirect, nothing to parse for the client
+        const text = await response.text();
+        expect(getPageRedirectUrl(text)).toEqual(pendingUrl);
+        expect(getPageProblem(text)).toBeNull();
+
+        // the session is still empty, the login is completed by the link of the mail
+        const cookies = response.cookies();
+        expect(cookies.sid).toBeClearCookie();
+        expect(cookies.tid).toBeClearCookie();
+    });
+
+    for (const pendingUrl of ['', 'not-a-url']) {
+        test(`Login with an invalid pending url shall be rejected (${pendingUrl || '<empty>'})`, async ({ api }) => {
+            const response = await api.auth
+                .loginWithEmailRequest(`${randomUUID()}@example.com`, false, null)
+                .withParams({ pendingUrl });
+            expect(response).toHaveStatus(200);
+            expect(getPageProblem(await response.text())).toEqual(
+                expect.objectContaining({ type: 'auth-input-error', status: 400 })
+            );
+        });
+    }
+
+    test('Login with a not allowed pending url shall be rejected and send no email', async ({ api }) => {
+        const targetEmailAddress = `${randomUUID()}@example.com`;
+
+        const response = await api.auth
+            .loginWithEmailRequest(targetEmailAddress, false, null)
+            .withParams({ pendingUrl: 'https://example.com/check-your-mail' });
+        expect(response).toHaveStatus(200);
+
+        const text = await response.text();
+        expect(getPageProblem(text)).toEqual(expect.objectContaining({ type: 'auth-input-error', status: 400 }));
+        expect(getPageRedirectUrl(text)).toEqual(
+            createUrl(api.auth.defaultRedirects.errorUrl, { errorType: 'auth-input-error' })
+        );
     });
 
     for (const lang of ['en', 'hu', undefined]) {
@@ -762,7 +804,7 @@ test.describe('Login with email for returning user', () => {
 
         const link = getEmailLink(mail);
 
-        await api.auth.deleteUserRequest(testUser.sid, testUser.name);
+        await api.auth.deleteUser(testUser.sid, testUser.name);
 
         // Login link must no longer be usable after user deletion
         const loginResponse = await api.client.get(link);

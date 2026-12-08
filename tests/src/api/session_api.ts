@@ -2,6 +2,7 @@ import { expect } from '$fixtures/setup';
 import { DateStringSchema, OptionalSchema, joinURL } from '$lib/utils';
 import { z } from 'zod';
 import { ApiClient, ApiRequest } from './api';
+import { UserInfo, UserInfoSchema } from './user_api';
 
 const ActiveSessionSchema = z.object({
     userId: z.string(),
@@ -44,5 +45,18 @@ export class SessionAPI {
         expect(response).toHaveStatus(200);
 
         return (await response.parse(ActiveSessionsSchema)).sessions;
+    }
+
+    refreshSessionRequest(sid: string | null): ApiRequest {
+        const cs = sid && { sid };
+
+        return this.client.post(this.urlFor('api/auth/user/session/refresh')).withCookies({ ...cs });
+    }
+
+    async refreshSession(sid: string, extraHeaders?: Record<string, string>): Promise<UserInfo> {
+        const response = await this.refreshSessionRequest(sid).withHeaders(extraHeaders ?? {});
+        expect(response).toHaveStatus(200);
+
+        return await response.parse(UserInfoSchema);
     }
 }

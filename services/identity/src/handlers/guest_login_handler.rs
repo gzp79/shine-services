@@ -1,12 +1,14 @@
-use super::credential_handler::{CredentialHandler, TokenIssuance};
 use crate::{
     app_state::AppState,
-    handlers::{AuthPage, AuthPageHandler},
+    handlers::{
+        credential_handler::{CredentialHandler, TokenIssuance},
+        AuthPage, AuthPageRenderer, FailureResultExt, PageResultExt,
+    },
+    models::AuthSession,
     repositories::{
         identity::{pg::PgIdentityDb, IdentityDb},
         session::{redis::RedisSessionDb, SessionDb},
     },
-    routes::auth::AuthSession,
     services::UserService,
 };
 use shine_infra::web::extracts::{ClientFingerprint, SiteInfo};
@@ -20,7 +22,7 @@ where
     IDB: IdentityDb,
     SDB: SessionDb,
 {
-    page_handler: AuthPageHandler<'a>,
+    page_renderer: AuthPageRenderer<'a>,
     credential_handler: CredentialHandler<'a, IDB, SDB>,
     user_service: &'a UserService<IDB>,
 }
@@ -31,12 +33,12 @@ where
     SDB: SessionDb,
 {
     pub fn new(
-        page_handler: AuthPageHandler<'a>,
+        page_renderer: AuthPageRenderer<'a>,
         credential_handler: CredentialHandler<'a, IDB, SDB>,
         user_service: &'a UserService<IDB>,
     ) -> Self {
         Self {
-            page_handler,
+            page_renderer,
             credential_handler,
             user_service,
         }
@@ -55,30 +57,30 @@ where
         site_info: &SiteInfo,
         redirect_url: Option<&Url>,
         error_url: Option<&Url>,
-    ) -> AuthPage {
-        let identity = match self.user_service.create_with_retry(None, None).await {
-            Ok(identity) => identity,
-            Err(err) => return self.page_handler.error(auth_session, err, error_url),
-        };
+    ) -> Result<AuthPage, AuthPage> {
+        let identity = self.user_service.create_with_retry(None, None).await.or_page_with(
+            &self.page_renderer,
+            &auth_session,
+            error_url,
+        )?;
         tracing::info!("Guest user {} registered", identity.id);
         tracing::trace!("New guest user created: {identity:#?}");
 
-        self.credential_handler
-            .establish(
-                identity,
-                TokenIssuance::Create,
-                auth_session,
-                &fingerprint,
-                site_info,
-                redirect_url,
-                error_url,
-            )
+        let auth_session = self
+            .credential_handler
+            .issue(identity, TokenIssuance::Create, auth_session, &fingerprint, site_info)
             .await
+            .or_failure_page(&self.page_renderer, error_url)?;
+        Ok(self.page_renderer.redirect(auth_session, redirect_url))
     }
 }
 
 impl AppState {
     pub fn guest_login_handler(&self) -> GuestLoginHandler<'_, PgIdentityDb, RedisSessionDb> {
-        GuestLoginHandler::new(self.auth_page_handler(), self.credential_handler(), self.user_service())
+        GuestLoginHandler::new(
+            self.auth_page_renderer(),
+            self.credential_handler(),
+            self.user_service(),
+        )
     }
 }

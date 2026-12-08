@@ -17,16 +17,11 @@ pub fn is_anchored(pattern: &str) -> Result<bool, AnchoredRegexError> {
     Ok(props.look_set_prefix().contains(Look::Start) && props.look_set_suffix().contains(Look::End))
 }
 
-/// Compiles a `regex::Regex`, rejecting any pattern that is not fully anchored (`^…$`).
-pub fn compile_anchored(pattern: &str) -> Result<regex::Regex, AnchoredRegexError> {
-    if !is_anchored(pattern)? {
-        return Err(AnchoredRegexError::NotAnchored(pattern.to_string()));
-    }
-    regex::Regex::new(pattern).map_err(|err| AnchoredRegexError::Invalid(pattern.to_string(), err.to_string()))
-}
-
-/// Like [`compile_anchored`] but produces a byte regex (`regex::bytes::Regex`).
-pub fn compile_anchored_bytes(pattern: &str) -> Result<regex::bytes::Regex, AnchoredRegexError> {
+/// Compiles a byte regex (`regex::bytes::Regex`), rejecting any pattern that is not fully anchored (`^…$`).
+///
+/// Byte regexes are used everywhere: HTTP header values are bytes, and text such as a URL is matched through
+/// `as_bytes()`.
+pub fn compile_anchored(pattern: &str) -> Result<regex::bytes::Regex, AnchoredRegexError> {
     if !is_anchored(pattern)? {
         return Err(AnchoredRegexError::NotAnchored(pattern.to_string()));
     }
@@ -48,7 +43,6 @@ mod test {
         ] {
             assert!(is_anchored(pattern).unwrap(), "should be anchored: {pattern:?}");
             assert!(compile_anchored(pattern).is_ok());
-            assert!(compile_anchored_bytes(pattern).is_ok());
         }
     }
 
@@ -63,10 +57,6 @@ mod test {
             assert!(!is_anchored(pattern).unwrap(), "should NOT be anchored: {pattern:?}");
             assert!(matches!(
                 compile_anchored(pattern),
-                Err(AnchoredRegexError::NotAnchored(_))
-            ));
-            assert!(matches!(
-                compile_anchored_bytes(pattern),
                 Err(AnchoredRegexError::NotAnchored(_))
             ));
         }

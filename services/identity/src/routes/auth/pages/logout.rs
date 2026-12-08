@@ -1,8 +1,4 @@
-use crate::{
-    app_state::AppState,
-    handlers::AuthPage,
-    routes::auth::{AuthPageRequest, AuthSession},
-};
+use crate::{app_state::AppState, handlers::AuthPage, models::AuthSession, routes::auth::AuthPageRequest};
 use axum::extract::State;
 use serde::Deserialize;
 use shine_infra::web::{
@@ -38,17 +34,14 @@ pub async fn logout(
     State(state): State<AppState>,
     auth_session: AuthSession,
     query: Result<ValidatedQuery<QueryParams>, ErrorResponse<InputError>>,
-) -> AuthPage {
+) -> Result<AuthPage, AuthPage> {
     let req = AuthPageRequest::new(&state, auth_session);
 
-    let query = match req.validate_query(query) {
-        Ok(q) => q,
-        Err(page) => return page,
-    };
-
-    if let Some(page) = req.validate_redirect_urls(query.redirect_url.as_ref(), query.error_url.as_ref()) {
-        return page;
-    }
+    let query = req.validate_query(query)?;
+    req.validate_redirect_urls(
+        &[("redirectUrl", query.redirect_url.as_ref())],
+        query.error_url.as_ref(),
+    )?;
 
     state
         .logout_handler()

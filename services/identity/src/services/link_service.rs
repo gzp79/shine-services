@@ -1,8 +1,3 @@
-use std::sync::Arc;
-
-use shine_infra::sync::TopicBus;
-use uuid::Uuid;
-
 use crate::{
     models::{
         events::identity::{IdentityTopic, UserLinkEvent},
@@ -10,6 +5,9 @@ use crate::{
     },
     repositories::identity::{ExternalLinks, IdentityDb},
 };
+use shine_infra::sync::TopicBus;
+use std::sync::Arc;
+use uuid::Uuid;
 
 pub struct LinkService<DB: IdentityDb> {
     db: DB,

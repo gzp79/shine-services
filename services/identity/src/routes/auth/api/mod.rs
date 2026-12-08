@@ -1,3 +1,4 @@
+mod csrf;
 mod external_links;
 mod external_providers;
 mod router;

@@ -12,16 +12,15 @@ Running services and tests: invoke the `/local-development` skill first.
 
 | Layer | Responsibilities | Does NOT |
 |-------|------------------|----------|
-| **Routes** | HTTP extraction, validation (AuthPageRequest), response formatting | Business logic, DB access |
-| **Handlers** | Orchestrate services (AuthHandler, ExternalLoginHandler, LoginEmailHandler), cross-cutting concerns | Direct DB/HTTP concerns |
-| **Services** | Business logic (User, Token, Link, Role, Session, Mailer) | HTTP concerns, orchestration |
-| **Repositories** | Data access (PgIdentityDb, RedisSessionDb) | Business logic, validation |
+| **Routes** | HTTP extraction, validation, response formatting | Business logic, DB access |
+| **Handlers** | Orchestrate services and other handlers into app workflows, cross-cutting concerns | Direct DB/HTTP concerns |
+| **Services** | Business logic, one unit per domain concept | HTTP concerns, orchestration |
+| **Repositories** | Data access (database and cache stores) | Business logic, validation |
 
 **Key Concepts:**
-- **Handler Composition**: Handlers encapsulate complex cross-service workflows (e.g., AuthHandler coordinates token validation, session management, and email completion)
-- **ExternalLoginHandler**: Orchestrates OAuth2/OIDC flows (login, registration, linking)
+- **Handler Composition**: Handlers encapsulate complex cross-service workflows (e.g. a login handler coordinates token validation, session management and credential issuing) and compose other handlers
 - **Dependency Injection**: AppState provides centralized access to services and handler factories, enabling testability and loose coupling
-- **Service Granularity**: Each service has single responsibility (User, Token, Link, Role, Session, Mailer) to maximize reuse and minimize coupling
+- **Service Granularity**: Each service has a single responsibility to maximize reuse and minimize coupling
 
 ## Critical Patterns
 
@@ -29,20 +28,20 @@ Running services and tests: invoke the `/local-development` skill first.
 **Goal**: Keep each layer focused on its responsibility
 - Routes extract/validate HTTP, Handlers orchestrate, Services implement logic, Repositories access data
 - **Why**: Testability, reusability, clarity about where to make changes
-- **Example**: Route validates `AuthPageRequest`, Handler calls multiple Services, Services don't know about HTTP
+- **Example**: Route validates the request, Handler calls multiple Services, Services don't know about HTTP
 
 ### Multi-Method Auth Strategy
 **Goal**: Support different auth contexts flexibly (query params, headers, cookies, sessions)
 - **Why**: Different clients (browsers, APIs, mobile) need different auth mechanisms
-- **Example**: `AuthHandler` provides 4 methods, routes choose appropriate one per endpoint
+- **Example**: one authentication handler offers a method per auth context (query token, header, cookie, session refresh), routes choose the appropriate one per endpoint
 - **Pattern**: When adding endpoints, consider which auth method fits the client's capabilities
 
 ### Validation with Early Returns
 **Goal**: Fail fast and show meaningful errors without nested logic
 - **Why**: Security checks shouldn't be bypassed; users need clear error messages
-- **Pattern**: Validation methods return `Option<AuthPage>` (`None` = continue, `Some` = error)
-- **Usage**: `if let Some(err) = req.validate_query(query) { return Ok(err) }`
-- **Apply to**: Any flow with multiple preconditions (auth pages, API endpoints)
+- **Pattern**: Validation gates return `Result<(), R>` or `Result<T, R>` where `R` is the response to show; the caller propagates it with `?`
+- **Usage**: `let query = req.validate_query(query)?;` and, for a fallible call, a small extension trait on `Result` that converts the error into the response (`risky_call().await.or_page(&req)?`)
+- **Apply to**: Any flow with multiple preconditions (pages, API endpoints)
 
 ### Email as Universal Login Credential
 **Goal**: Users can log in with email regardless of signup method (email, OAuth2, OIDC)
@@ -81,7 +80,8 @@ Project skills live in `.claude/skills/`; `sdp` comes from the `shine-skills` pl
 | `mesh-topology` | world/chunk/hex geometry |
 | `shine-skills:sdp` | **larger features or architectural changes**, or when explicitly asked to write/sync/update a design doc — keeps the design doc and code in agreement; detects which side is ahead (write doc / write code from doc / sync doc from code). Skip for small additions, helpers, or narrow changes to existing code; not required before writing code |
 | `local-development` | run services locally |
-| `api-test-writing` | writing or modifying tests under `tests/api-tests/` or `tests/mock-tests/` |
+| `rust-test-writing` | adding or modifying a `*_test.rs`, `tests/` dir, `src/testing/`, a testing crate or a test-only helper in `services/` or `crates/`; clippy with and without the test cfg |
+| `api-test-writing` | writing or modifying tests under `tests/api-tests/` or `tests/mock-tests/`, or deciding whether a test belongs in Playwright (contract: happy path + HTTP-layer gates) or Rust (behavior: edge cases, faults, timing) |
 
 ### Design docs
 Markdown files under `docs/<domain>/`. Domain subfolders:
@@ -108,7 +108,7 @@ Default any such file to `temp/`. Do not write scratch into `docs/`, source dirs
 **Goal**: Use Rust's type system to encode "continue vs error" and "success vs failure" in function signatures
 - **Why**: Compiler enforces error handling; impossible to forget checks; intent is clear from signature
 - **Patterns**:
-  - `Option<AuthPage>`: Validation gates - `None` means "precondition passed, continue", `Some(page)` means "show error, stop"
-  - `Result<T, AuthPage>`: Extraction with fallback - `Ok(value)` means "got data, continue", `Err(page)` means "show error, stop"
+  - `Result<(), R>`: Validation gates - `Ok` means "precondition passed, continue", `Err(response)` means "show error, stop"
+  - `Result<T, R>`: Extraction with fallback - `Ok(value)` means "got data, continue", `Err(response)` means "show error, stop"
   - `&self` vs consuming `self`: Read-only vs state transition - consuming prevents reuse after state change
-- **Benefit**: Validation chains are readable and safe: `if let Some(err) = validate_x() { return Ok(err) }`
+- **Benefit**: Validation chains are readable and safe: `req.validate_x()?;`

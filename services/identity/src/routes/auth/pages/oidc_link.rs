@@ -1,7 +1,8 @@
 use crate::{
     app_state::AppState,
-    handlers::AuthPage,
-    routes::auth::{AuthError, AuthPageRequest, AuthSession, ExternalLoginCookie, ExternalLoginError, OIDCClient},
+    handlers::{AuthPage, PageResultExt},
+    models::{AuthSession, ExternalLoginCookie, ExternalLoginError},
+    routes::auth::{AuthPageRequest, OIDCClient},
 };
 use axum::{extract::State, Extension};
 use chrono::Duration;
@@ -47,36 +48,23 @@ pub async fn oidc_link(
     Extension(client): Extension<Arc<OIDCClient>>,
     auth_session: AuthSession,
     query: Result<ValidatedQuery<QueryParams>, ErrorResponse<InputError>>,
-) -> AuthPage {
-    // 1. Create request helper
+) -> Result<AuthPage, AuthPage> {
     let req = AuthPageRequest::new(&state, auth_session);
 
-    // 2. Validate query
-    let query = match req.validate_query(query) {
-        Ok(q) => q,
-        Err(page) => return page,
-    };
+    let query = req.validate_query(query)?;
 
-    // 3. Validate redirect URLs
-    if let Some(page) = req.validate_redirect_urls(query.redirect_url.as_ref(), query.error_url.as_ref()) {
-        return page;
-    }
-
-    // 4. Verify user is logged in
-    if req.auth_session().user_session().is_none() {
-        return req.error_page(AuthError::LoginRequired, query.error_url.as_ref());
-    }
+    req.validate_redirect_urls(
+        &[("redirectUrl", query.redirect_url.as_ref())],
+        query.error_url.as_ref(),
+    )?;
+    req.require_login(query.error_url.as_ref())?;
 
     // 5. Business logic - setup OIDC link flow
-    let core_client = match client.client().await {
-        Ok(client) => client,
-        Err(err) => {
-            return req.error_page(
-                ExternalLoginError::OIDCDiscovery(format!("{err:#?}")),
-                query.error_url.as_ref(),
-            )
-        }
-    };
+    let core_client = client
+        .client()
+        .await
+        .map_err(|err| ExternalLoginError::OIDCDiscovery(format!("{err:#?}")))
+        .or_page(&req, query.error_url.as_ref())?;
 
     let key = random::hex_16(state.random());
     let (pkce_code_challenge, pkce_code_verifier) = PkceCodeChallenge::new_random_sha256();
@@ -106,7 +94,7 @@ pub async fn oidc_link(
 
     // 6. Return response
     assert!(response_session.user_session().is_some());
-    state
-        .auth_page_handler()
-        .redirect(response_session, Some(&authorize_url), None)
+    Ok(state
+        .auth_page_renderer()
+        .redirect(response_session, Some(&authorize_url)))
 }

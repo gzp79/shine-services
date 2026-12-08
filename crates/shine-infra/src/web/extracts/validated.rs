@@ -1,11 +1,11 @@
 use crate::web::responses::{problems, ErrorResponse, Problem, ProblemConfig};
 use axum::{
     extract::{
-        rejection::{JsonRejection, PathRejection, QueryRejection},
+        rejection::{FormRejection, JsonRejection, PathRejection, QueryRejection},
         FromRequest, FromRequestParts, Path, Query, Request,
     },
     http::request::Parts,
-    Extension, Json, RequestExt, RequestPartsExt,
+    Extension, Form, Json, RequestExt, RequestPartsExt,
 };
 use serde::{de::DeserializeOwned, Serialize};
 use std::borrow::Cow;
@@ -90,6 +90,8 @@ pub enum InputError {
     QueryFormat(QueryRejection),
     #[error("Body could not be parsed for input")]
     JsonFormat(JsonRejection),
+    #[error("Form could not be parsed for input")]
+    FormFormat(FormRejection),
     #[error("Input constraint violated")]
     Constraint(ValidationErrors),
 }
@@ -106,6 +108,7 @@ impl From<InputError> for Problem {
                 //todo: convert it into validation error
                 Problem::bad_request(problems::INPUT_BODY).with_detail(err.body_text())
             }
+            InputError::FormFormat(err) => Problem::bad_request(problems::INPUT_BODY).with_detail(err.body_text()),
             InputError::Constraint(mut detail) => {
                 strip_value_params(&mut detail);
                 Problem::bad_request(problems::INPUT_VALIDATION)
@@ -193,6 +196,35 @@ where
             .extract::<Json<J>, _>()
             .await
             .map_err(|err| ErrorResponse::new(&problem_config, InputError::JsonFormat(err)))?;
+        data.validate()
+            .map_err(|err| ErrorResponse::new(&problem_config, InputError::Constraint(err)))?;
+        Ok(Self(data))
+    }
+}
+
+/// Validated `application/x-www-form-urlencoded` body.
+pub struct ValidatedForm<F>(pub F)
+where
+    F: Validate + 'static;
+
+impl<S, F> FromRequest<S> for ValidatedForm<F>
+where
+    S: Send + Sync,
+    F: Validate + 'static,
+    Form<F>: FromRequest<(), Rejection = FormRejection>,
+{
+    type Rejection = ErrorResponse<InputError>;
+
+    async fn from_request(mut req: Request, _state: &S) -> Result<Self, Self::Rejection> {
+        let Extension(problem_config) = req
+            .extract_parts::<Extension<ProblemConfig>>()
+            .await
+            .expect("Missing ProblemConfig extension");
+
+        let Form(data) = req
+            .extract::<Form<F>, _>()
+            .await
+            .map_err(|err| ErrorResponse::new(&problem_config, InputError::FormFormat(err)))?;
         data.validate()
             .map_err(|err| ErrorResponse::new(&problem_config, InputError::Constraint(err)))?;
         Ok(Self(data))

@@ -1,7 +1,4 @@
-use crate::{
-    app_state::AppState,
-    models::{permissions, IdentityPermissions},
-};
+use crate::{app_state::AppState, services::permissions};
 use axum::{extract::State, Extension, Json};
 use chrono::Utc;
 use iso8601_duration::Duration as IsoDuration;
@@ -53,7 +50,9 @@ pub async fn purge_guests(
     ValidatedQuery(query): ValidatedQuery<QueryParams>,
     user: CheckedCurrentUser,
 ) -> Result<Json<PurgeGuestsResponse>, ProblemResponse> {
-    user.identity_permissions()
+    state
+        .permission_service()
+        .get_permissions(&user)
         .check(permissions::PURGE_GUEST_USERS)
         .map_err(|err| err.into_response(&problem_config))?;
 
