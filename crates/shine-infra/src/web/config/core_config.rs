@@ -48,10 +48,9 @@ impl CoreConfig {
         let cfg: CoreConfig = s.try_deserialize()/*.inspect(|a| tracing::error!("{a:#?}"))*/?;
 
         tracing::error!(
-            "Loaded core configuration for {}@{} on environment [{}]",
-            cfg.name,
+            "Loaded core configuration. Version: [{}], stage: [{}]",
             cfg.version,
-            cfg.environment
+            cfg.stage
         );
         tracing::debug!("pre-init configuration: {cfg:#?}");
         Ok(cfg)
