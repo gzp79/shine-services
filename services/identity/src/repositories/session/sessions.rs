@@ -1,19 +1,20 @@
 use crate::models::{Identity, Session, SessionError};
-use chrono::{DateTime, Utc};
 use shine_infra::web::extracts::SiteInfo;
 use std::future::Future;
 use uuid::Uuid;
 
 pub trait Sessions {
+    /// Store a new session. The user is limited to a maximum number of active sessions.
+    /// Older sessions are automatically removed if the limit is exceeded.
     fn store_session(
         &mut self,
-        created_at: DateTime<Utc>,
         session_key_hash: String,
         fingerprint: String,
         site_info: &SiteInfo,
         identity: &Identity,
         roles: Vec<String>,
         is_linked: bool,
+        max_sessions: usize,
     ) -> impl Future<Output = Result<Session, SessionError>> + Send;
 
     fn find_all_session_hashes_by_user(

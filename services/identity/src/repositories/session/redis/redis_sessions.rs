@@ -6,10 +6,12 @@ use chrono::{DateTime, TimeZone, Utc};
 use redis::{AsyncCommands, Script};
 use serde::{Deserialize, Serialize};
 use shine_infra::{db::redis::RedisError, web::extracts::SiteInfo};
+use std::sync::LazyLock;
 use tracing::instrument;
 use uuid::Uuid;
 
-static CREATE_SCRIPT: std::sync::LazyLock<Script> = std::sync::LazyLock::new(|| {
+// Create a new sessions and enforce the count limit per user by removing the oldest sessions if necessary.
+static CREATE_SCRIPT: LazyLock<Script> = LazyLock::new(|| {
     Script::new(
         r#"
 local now = redis.call('TIME')
@@ -22,10 +24,26 @@ local max_field = field .. ':max_expires_at'
 if redis.call('HEXISTS', hash, field .. ':info') == 1 then return nil end
 -- the user's entries that are over are removed here, so abandoned sessions cannot pile up
 local values = redis.call('HGETALL', hash)
+local live = {}
 for i = 1, #values, 2 do
-    if string.sub(values[i], -11) == ':expires_at' and tonumber(values[i + 1]) <= now_ms then
+    if string.sub(values[i], -11) == ':expires_at' then
         local other = string.sub(values[i], 1, #values[i] - 11)
-        redis.call('HDEL', hash, other .. ':info', other .. ':user', values[i], other .. ':max_expires_at')
+        local expiry = tonumber(values[i + 1])
+        if expiry <= now_ms then
+            redis.call('HDEL', hash, other .. ':info', other .. ':user', values[i], other .. ':max_expires_at', other .. ':created_at')
+        else
+            live[#live + 1] = {other, expiry}
+        end
+    end
+end
+-- the user keeps a bounded number of sessions: the ones that expire first (the least recently refreshed) make room
+-- for the new one, their owners are logged out silently
+local excess = #live - tonumber(ARGV[6]) + 1
+if excess > 0 then
+    table.sort(live, function(a, b) return a[2] < b[2] end)
+    for i = 1, excess do
+        local other = live[i][1]
+        redis.call('HDEL', hash, other .. ':info', other .. ':user', other .. ':expires_at', other .. ':max_expires_at', other .. ':created_at')
     end
 end
 local max_expiry = now_ms + tonumber(ARGV[5]) * 1000
@@ -34,15 +52,16 @@ redis.call('HSET', hash,
     field .. ':info', ARGV[2],
     field .. ':user', ARGV[3],
     expiry_field, new_expiry,
-    max_field, max_expiry)
+    max_field, max_expiry,
+    field .. ':created_at', now_ms)
 local life = new_expiry - now_ms
 if redis.call('PTTL', hash) < life then redis.call('PEXPIRE', hash, life) end
-return new_expiry
+return {new_expiry, now_ms}
 "#,
     )
 });
 
-static UPDATE_USER_SCRIPT: std::sync::LazyLock<Script> = std::sync::LazyLock::new(|| {
+static UPDATE_USER_SCRIPT: LazyLock<Script> = LazyLock::new(|| {
     Script::new(
         r#"
 local now = redis.call('TIME')
@@ -51,19 +70,20 @@ local hash = KEYS[1]
 local field = ARGV[1]
 local expiry_field = field .. ':expires_at'
 local expiry = tonumber(redis.call('HGET', hash, expiry_field))
+local created = tonumber(redis.call('HGET', hash, field .. ':created_at'))
 local info = redis.call('HGET', hash, field .. ':info')
-if not expiry or expiry <= now_ms or not info then
-    redis.call('HDEL', hash, field .. ':info', field .. ':user', expiry_field, field .. ':max_expires_at')
+if not expiry or expiry <= now_ms or not info or not created then
+    redis.call('HDEL', hash, field .. ':info', field .. ':user', expiry_field, field .. ':max_expires_at', field .. ':created_at')
     return nil
 end
 redis.call('HSET', hash, field .. ':user', ARGV[2])
-return {info, expiry}
+return {info, expiry, created}
 "#,
     )
 });
 
 // Like the update, and it starts the lifetime again: the only script that moves an expiry of an existing session.
-static REFRESH_SESSION_SCRIPT: std::sync::LazyLock<Script> = std::sync::LazyLock::new(|| {
+static REFRESH_SESSION_SCRIPT: LazyLock<Script> = LazyLock::new(|| {
     Script::new(
         r#"
 local now = redis.call('TIME')
@@ -74,22 +94,23 @@ local expiry_field = field .. ':expires_at'
 local max_field = field .. ':max_expires_at'
 local expiry = tonumber(redis.call('HGET', hash, expiry_field))
 local max_expiry = tonumber(redis.call('HGET', hash, max_field))
+local created = tonumber(redis.call('HGET', hash, field .. ':created_at'))
 local info = redis.call('HGET', hash, field .. ':info')
 -- a session without its cap cannot be proven to be within its maximum age: refuse it, as an expired one
-if not expiry or expiry <= now_ms or not info or not max_expiry then
-    redis.call('HDEL', hash, field .. ':info', field .. ':user', expiry_field, max_field)
+if not expiry or expiry <= now_ms or not info or not max_expiry or not created then
+    redis.call('HDEL', hash, field .. ':info', field .. ':user', expiry_field, max_field, field .. ':created_at')
     return nil
 end
 expiry = math.min(now_ms + tonumber(ARGV[3]) * 1000, max_expiry)
 redis.call('HSET', hash, field .. ':user', ARGV[2], expiry_field, expiry)
 local life = expiry - now_ms
 if redis.call('PTTL', hash) < life then redis.call('PEXPIRE', hash, life) end
-return {info, expiry}
+return {info, expiry, created}
 "#,
     )
 });
 
-static FIND_SESSION_SCRIPT: std::sync::LazyLock<Script> = std::sync::LazyLock::new(|| {
+static FIND_SESSION_SCRIPT: LazyLock<Script> = LazyLock::new(|| {
     Script::new(
         r#"
 local now = redis.call('TIME')
@@ -99,13 +120,14 @@ local field = ARGV[1]
 local info = redis.call('HGET', hash, field .. ':info')
 local user = redis.call('HGET', hash, field .. ':user')
 local expiry = tonumber(redis.call('HGET', hash, field .. ':expires_at'))
-if not info or not user or not expiry or expiry <= now_ms then return nil end
-return {info, user, expiry}
+local created = tonumber(redis.call('HGET', hash, field .. ':created_at'))
+if not info or not user or not expiry or not created or expiry <= now_ms then return nil end
+return {info, user, expiry, created}
 "#,
     )
 });
 
-static LIST_SESSIONS_SCRIPT: std::sync::LazyLock<Script> = std::sync::LazyLock::new(|| {
+static LIST_SESSIONS_SCRIPT: LazyLock<Script> = LazyLock::new(|| {
     Script::new(
         r#"
 local now = redis.call('TIME')
@@ -119,14 +141,15 @@ for i = 1, #values, 2 do
         local expiry = tonumber(values[i + 1])
         local field = string.sub(expiry_field, 1, #expiry_field - 11)
         if expiry <= now_ms then
-            redis.call('HDEL', hash, field .. ':info', field .. ':user', expiry_field, field .. ':max_expires_at')
+            redis.call('HDEL', hash, field .. ':info', field .. ':user', expiry_field, field .. ':max_expires_at', field .. ':created_at')
         else
             local info = redis.call('HGET', hash, field .. ':info')
             local user = redis.call('HGET', hash, field .. ':user')
-            if info and user then
-                table.insert(sessions, {field, info, user, expiry})
+            local created = tonumber(redis.call('HGET', hash, field .. ':created_at'))
+            if info and user and created then
+                table.insert(sessions, {field, info, user, expiry, created})
             else
-                redis.call('HDEL', hash, field .. ':info', field .. ':user', expiry_field, field .. ':max_expires_at')
+                redis.call('HDEL', hash, field .. ':info', field .. ':user', expiry_field, field .. ':max_expires_at', field .. ':created_at')
             end
         end
     end
@@ -139,7 +162,6 @@ return sessions
 #[derive(Serialize, Deserialize, Debug)]
 #[serde(rename_all = "camelCase")]
 struct RedisSessionInfo {
-    created_at: DateTime<Utc>,
     fingerprint: String,
     agent: String,
     country: Option<String>,
@@ -161,9 +183,14 @@ fn session_hash_key(prefix: &str, user_id: Uuid) -> String {
     format!("{prefix}session:{{{shard:02x}}}:{}", user_id.as_simple())
 }
 
-fn create_session_info(user_id: Uuid, key_hash: String, info: RedisSessionInfo) -> SessionInfo {
+fn create_session_info(
+    user_id: Uuid,
+    key_hash: String,
+    info: RedisSessionInfo,
+    created_at: DateTime<Utc>,
+) -> SessionInfo {
     SessionInfo {
-        created_at: info.created_at,
+        created_at,
         user_id,
         key_hash,
         fingerprint: info.fingerprint,
@@ -181,14 +208,19 @@ fn create_session(
     key_hash: String,
     info: RedisSessionInfo,
     user: RedisSessionUser,
+    created_at_ms: i64,
     expires_at_ms: i64,
 ) -> Result<Session, SessionError> {
+    let created_at = Utc
+        .timestamp_millis_opt(created_at_ms)
+        .single()
+        .ok_or(SessionError::InvalidKey)?;
     let expires_at = Utc
         .timestamp_millis_opt(expires_at_ms)
         .single()
         .ok_or(SessionError::InvalidKey)?;
     Ok(Session {
-        info: create_session_info(user_id, key_hash, info),
+        info: create_session_info(user_id, key_hash, info, created_at),
         user: SessionUser {
             name: user.name,
             is_email_confirmed: user.is_email_confirmed,
@@ -228,30 +260,38 @@ impl RedisSessionDbContext<'_> {
         if let Some(ttl_seconds) = ttl_seconds {
             invocation.arg(ttl_seconds);
         }
-        let rewritten: Option<(String, i64)> = invocation
+        let rewritten: Option<(String, i64, i64)> = invocation
             .invoke_async(&mut *self.client)
             .await
             .map_err(RedisError::RawError)?;
-        let Some((info, expires_at_ms)) = rewritten else {
+        let Some((info, expires_at_ms, created_at_ms)) = rewritten else {
             return Ok(None);
         };
         let info = serde_json::from_str(&info).map_err(|err| SessionError::from(RedisError::RawError(err.into())))?;
-        create_session(identity.id, session_key_hash.to_string(), info, user, expires_at_ms).map(Some)
+        create_session(
+            identity.id,
+            session_key_hash.to_string(),
+            info,
+            user,
+            created_at_ms,
+            expires_at_ms,
+        )
+        .map(Some)
     }
 
     async fn list_sessions(&mut self, user_id: Uuid) -> Result<Vec<Session>, SessionError> {
-        let raw: Vec<(String, String, String, i64)> = LIST_SESSIONS_SCRIPT
+        let raw: Vec<(String, String, String, i64, i64)> = LIST_SESSIONS_SCRIPT
             .key(self.key_for_user(user_id))
             .invoke_async(&mut *self.client)
             .await
             .map_err(RedisError::RawError)?;
         raw.into_iter()
-            .map(|(key_hash, info, user, expires_at_ms)| {
+            .map(|(key_hash, info, user, expires_at_ms, created_at_ms)| {
                 let info =
                     serde_json::from_str(&info).map_err(|err| SessionError::from(RedisError::RawError(err.into())))?;
                 let user =
                     serde_json::from_str(&user).map_err(|err| SessionError::from(RedisError::RawError(err.into())))?;
-                create_session(user_id, key_hash, info, user, expires_at_ms)
+                create_session(user_id, key_hash, info, user, created_at_ms, expires_at_ms)
             })
             .collect()
     }
@@ -261,17 +301,16 @@ impl Sessions for RedisSessionDbContext<'_> {
     #[instrument(level = "info", skip_all, fields(user_id = %identity.id))]
     async fn store_session(
         &mut self,
-        created_at: DateTime<Utc>,
         session_key_hash: String,
         fingerprint: String,
         site_info: &SiteInfo,
         identity: &Identity,
         roles: Vec<String>,
         is_linked: bool,
+        max_sessions: usize,
     ) -> Result<Session, SessionError> {
         let key = self.key_for_user(identity.id);
         let info = RedisSessionInfo {
-            created_at,
             fingerprint,
             agent: site_info.agent.clone(),
             country: site_info.country.clone(),
@@ -284,21 +323,22 @@ impl Sessions for RedisSessionDbContext<'_> {
             is_linked,
             roles,
         };
-        let expires_at_ms: Option<i64> = CREATE_SCRIPT
+        let created: Option<(i64, i64)> = CREATE_SCRIPT
             .key(key)
             .arg(&session_key_hash)
             .arg(serde_json::to_string(&info).map_err(|err| SessionError::from(RedisError::RawError(err.into())))?)
             .arg(serde_json::to_string(&user).map_err(|err| SessionError::from(RedisError::RawError(err.into())))?)
             .arg(self.ttl_session)
             .arg(self.max_age_session)
+            .arg(max_sessions)
             .invoke_async(&mut *self.client)
             .await
             .map_err(RedisError::RawError)?;
-        let Some(expires_at_ms) = expires_at_ms else {
+        let Some((expires_at_ms, created_at_ms)) = created else {
             tracing::warn!("Session key conflict, user:[{}]", identity.id);
             return Err(SessionError::KeyConflict);
         };
-        create_session(identity.id, session_key_hash, info, user, expires_at_ms)
+        create_session(identity.id, session_key_hash, info, user, created_at_ms, expires_at_ms)
     }
 
     #[instrument(level = "info", skip_all, fields(user_id = %user_id))]
@@ -322,18 +362,25 @@ impl Sessions for RedisSessionDbContext<'_> {
         user_id: Uuid,
         session_key_hash: &str,
     ) -> Result<Option<Session>, SessionError> {
-        let raw: Option<(String, String, i64)> = FIND_SESSION_SCRIPT
+        let raw: Option<(String, String, i64, i64)> = FIND_SESSION_SCRIPT
             .key(self.key_for_user(user_id))
             .arg(session_key_hash)
             .invoke_async(&mut *self.client)
             .await
             .map_err(RedisError::RawError)?;
-        raw.map(|(info, user, expires_at_ms)| {
+        raw.map(|(info, user, expires_at_ms, created_at_ms)| {
             let info =
                 serde_json::from_str(&info).map_err(|err| SessionError::from(RedisError::RawError(err.into())))?;
             let user =
                 serde_json::from_str(&user).map_err(|err| SessionError::from(RedisError::RawError(err.into())))?;
-            create_session(user_id, session_key_hash.to_string(), info, user, expires_at_ms)
+            create_session(
+                user_id,
+                session_key_hash.to_string(),
+                info,
+                user,
+                created_at_ms,
+                expires_at_ms,
+            )
         })
         .transpose()
     }
@@ -382,6 +429,7 @@ impl Sessions for RedisSessionDbContext<'_> {
                     format!("{session_key_hash}:user"),
                     format!("{session_key_hash}:expires_at"),
                     format!("{session_key_hash}:max_expires_at"),
+                    format!("{session_key_hash}:created_at"),
                 ],
             )
             .await

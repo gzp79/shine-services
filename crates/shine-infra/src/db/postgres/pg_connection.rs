@@ -11,7 +11,7 @@ use crate::{
 use async_trait::async_trait;
 use bb8::{ManageConnection, Pool as BB8Pool, PooledConnection, RunError};
 use bb8_postgres::PostgresConnectionManager;
-use refinery::{Migration, Report, Runner};
+use refinery::{Report, Runner};
 use std::ops::Deref;
 use std::str::FromStr;
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -32,6 +32,10 @@ pub trait PgRawConnection: GenericClient {}
 impl<T> PgRawConnection for T where T: GenericClient {}
 
 type PreparedStatementBuilder = (String, Vec<PgType>);
+
+/// The first key of the advisory lock the migrations take, the second one is the hash of the history table. It keeps
+/// the migration locks apart from any other use of the advisory locks of the database ("migr").
+const MIGRATION_LOCK_CLASS: i32 = 0x6d69_6772;
 
 pub struct PgConnection<T>
 where
@@ -130,37 +134,55 @@ impl PgConnection<PgRawClient> {
         }
     }
 
-    /// Handle migration manually. Allows to keep multiple (independent) migration in a single
-    /// database.
-    pub async fn migrate(&mut self, name: &str, migrations: &[String]) -> Result<(), PgError> {
-        let migrations = migrations
-            .iter()
-            .inspect(|m| tracing::debug!("Migration: {m}"))
-            .enumerate()
-            .map(|(i, m)| Migration::unapplied(&format!("V{i}__{name}"), m))
-            .collect::<Result<Vec<_>, _>>()?;
-
-        let mut runner = Runner::new(&migrations);
-        runner.set_migration_table_name(format!("__migration__{name}"));
-
-        self.run_migrations(runner).await?;
-        Ok(())
-    }
-
-    /// Runs the migrations of a (usually embedded) `runner` with its own migration table settings.
+    /// Runs the migrations of the service called `name`, its history is kept in the table `__migration__{name}`.
+    /// This is the only place allowed to call the refinery runner directly (see `disallowed-methods` in `clippy.toml`).
     ///
-    /// Migrations can legitimately run longer than the session's `statement_timeout`, so it is lifted
-    /// for the run and restored afterwards. This is the only place allowed to call the refinery runner
-    /// directly (see `disallowed-methods` in `clippy.toml`).
+    /// Not tests usually use a single database, hence keeping the migration history separate for each service is important.
     #[allow(clippy::disallowed_methods)]
-    pub async fn run_migrations(&mut self, runner: Runner) -> Result<Report, PgError> {
+    pub async fn migrate(&mut self, name: &str, mut runner: Runner) -> Result<Report, PgError> {
+        let table = format!("__migration__{name}");
+        runner.set_migration_table_name(&table);
+
         self.client.batch_execute("SET statement_timeout = 0").await?;
-        let result = runner.run_async(&mut self.client).await;
+
+        // Everything that can fail is in this block: its `?` leaves the block, not the function, so the statement
+        // timeout below is restored whatever happens.
+        let result = async {
+            // Refinery does not lock. Runs of the same migrations at the same time would both find a version
+            // unapplied and the second would fail. A session advisory lock on the history table makes the others
+            // wait, and they find everything applied. The lock is the connection's, it is always released before
+            // the connection goes back to the pool. A failed lock is not held, there is nothing to release.
+            self.client
+                .execute(
+                    "SELECT pg_advisory_lock($1, hashtext($2))",
+                    &[&MIGRATION_LOCK_CLASS, &table],
+                )
+                .await?;
+            let result = runner.run_async(&mut self.client).await;
+            let unlock = self
+                .client
+                .execute(
+                    "SELECT pg_advisory_unlock($1, hashtext($2))",
+                    &[&MIGRATION_LOCK_CLASS, &table],
+                )
+                .await;
+
+            // The migration error is the one that matters, report it before a failed unlock.
+            let report = result.map_err(PgError::SqlMigration)?;
+            unlock?;
+            Ok::<_, PgError>(report)
+        }
+        .await;
         let reset = self.client.batch_execute("RESET statement_timeout").await;
 
-        // The migration error is the one that matters, report it before a failed restore.
-        let report = result.map_err(PgError::SqlMigration)?;
+        // The error of the migration is the one that matters, report it before a failed restore.
+        let report = result?;
         reset?;
+
+        tracing::info!(
+            "Applied {} postgres migration(s) of {name}",
+            report.applied_migrations().len()
+        );
         Ok(report)
     }
 

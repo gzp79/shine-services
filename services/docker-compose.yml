@@ -53,6 +53,21 @@ services:
     networks:
       - shine
 
+  # Web DB editor for local development (observe profile).
+  # http://localhost:18080/?pgsql=postgres&username=username&db=database-identity  (password: password)
+  adminer:
+    image: adminer:latest
+    profiles:
+      - observe
+    environment:
+      ADMINER_DEFAULT_SERVER: postgres
+    ports:
+      - 127.0.0.1:18080:8080
+    depends_on:
+      - postgres
+    networks:
+      - shine
+
   shine:
     image: gzp79/shine-services:test
     profiles:

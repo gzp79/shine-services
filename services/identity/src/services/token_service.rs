@@ -10,6 +10,9 @@ use shine_infra::{
 use std::time::Duration;
 use uuid::Uuid;
 
+/// Most tokens of one kind a user can hold.
+const MAX_TOKENS_PER_KIND: i64 = 20;
+
 pub struct TokenService<DB: IdentityDb> {
     db: DB,
 }
@@ -86,6 +89,18 @@ impl<DB: IdentityDb> TokenService<DB> {
 
         let ttl = &chrono::Duration::from_std(*ttl).expect("token ttl is validated to fit");
 
+        {
+            let mut ctx = self.db.create_context().await?;
+            if kind.is_auto_revoked() {
+                ctx.trim_tokens_by_user(user_id, kind, MAX_TOKENS_PER_KIND - 1).await?;
+            } else {
+                // The active ones are never revoked silently. A parallel burst can overshoot the limit slightly.
+                if ctx.count_active_by_kind(user_id, kind).await? >= MAX_TOKENS_PER_KIND {
+                    return Err(TokenError::TooManyTokens);
+                }
+            }
+        }
+
         let mut retry_count = 0;
         loop {
             tracing::debug!("Creating new token; retry: {retry_count:#?}");
@@ -121,3 +136,7 @@ fn traced_hash_token(token: &str) -> String {
     tracing::Span::current().record("token_fp", secret_tag(&hash));
     hash
 }
+
+#[cfg(test)]
+#[path = "token_service_test.rs"]
+mod token_service_test;

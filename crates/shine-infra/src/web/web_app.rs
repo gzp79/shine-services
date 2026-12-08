@@ -367,7 +367,12 @@ async fn create_web_app<A: WebApplication>(
 async fn start_web_app<A: WebApplication>(app: A) -> Result<(), AnyError> {
     let config = load_app_config::<A>().await?;
     let (router, shutdown) = create_web_app(config.clone(), &app).await?;
-    tracing::info!("Starting web app with config...");
+    tracing::error!(
+        "Starting web app [{}@{}], stage: [{}]",
+        app.feature_name(),
+        config.core().version,
+        config.core().stage
+    );
 
     let addr = SocketAddr::from(([0, 0, 0, 0], config.service().port));
 

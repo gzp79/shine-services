@@ -36,13 +36,6 @@ pub async fn create_postgres_pool(stage: &str, config: &DBConfig) -> Result<PgCo
 
 pub async fn migrate_postgres(postgres: &PgConnectionPool) -> Result<(), PgError> {
     let mut backend = postgres.get().await.map_err(PgError::PoolError)?;
-    tracing::trace!("migrations: {:#?}", embedded::migrations::runner().get_migrations());
-    let report = backend.run_migrations(embedded::migrations::runner()).await?;
-    let applied = report
-        .applied_migrations()
-        .iter()
-        .map(|m| m.to_string())
-        .collect::<Vec<_>>();
-    tracing::info!("Applied {} postgres migration(s): {applied:?}", applied.len());
+    backend.migrate("builder", embedded::migrations::runner()).await?;
     Ok(())
 }

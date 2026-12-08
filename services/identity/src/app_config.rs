@@ -98,8 +98,8 @@ pub struct AuthConfig {
     #[serde(with = "shine_infra::serde::anchored")]
     pub allowed_redirect_urls: Vec<Regex>,
 
-    /// Hash of the master key to manage user roles. In production once a user is created it's highly
-    /// recommended to disable this feature.
+    /// Hex encoded SHA-256 hash of the master key to manage user roles. In production once a user is created it's
+    /// highly recommended to disable this feature.
     pub super_user_api_key_hash: Option<String>,
 
     /// Authentication related cookie configuration.

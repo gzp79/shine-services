@@ -8,6 +8,7 @@ mod external_login_handler;
 mod guest_login_handler;
 mod identity_search_handler;
 mod logout_handler;
+mod permission_handler;
 mod user_session_handler;
 
 pub use self::{

@@ -6,7 +6,7 @@ use crate::{
 use axum::Extension;
 use axum_extra::extract::cookie::Key;
 use base64::{engine::general_purpose::URL_SAFE_NO_PAD as B64, Engine};
-use chrono::{DateTime, TimeZone, Utc};
+use chrono::{TimeZone, Utc};
 use redis::{FromRedisValue, Script};
 use serde::Deserialize;
 use std::sync::Arc;
@@ -30,10 +30,11 @@ for i, hash in ipairs(KEYS) do
     local info = redis.call('HGET', hash, field .. ':info')
     local user = redis.call('HGET', hash, field .. ':user')
     local expiry = tonumber(redis.call('HGET', hash, field .. ':expires_at'))
-    if not info or not user or not expiry or expiry <= now_ms then
+    local created = tonumber(redis.call('HGET', hash, field .. ':created_at'))
+    if not info or not user or not expiry or not created or expiry <= now_ms then
         result[i] = false
     else
-        result[i] = {info, user, expiry}
+        result[i] = {info, user, expiry, created}
     end
 end
 return result
@@ -53,6 +54,7 @@ for i, hash in ipairs(KEYS) do
     local field = ARGV[i]
     local expiry = tonumber(redis.call('HGET', hash, field .. ':expires_at'))
     if expiry and expiry > now_ms
+        and redis.call('HEXISTS', hash, field .. ':created_at') == 1
         and redis.call('HEXISTS', hash, field .. ':info') == 1
         and redis.call('HEXISTS', hash, field .. ':user') == 1 then
         result[i] = 1
@@ -145,12 +147,14 @@ impl SessionStore {
         &self,
         sessions: &[(Uuid, SessionKey)],
     ) -> Result<Vec<Result<CurrentUser, UserSessionError>>, UserSessionError> {
-        let raw: Vec<Option<(String, String, i64)>> = self.run_grouped(&READ_SESSIONS_SCRIPT, sessions).await?;
+        let raw: Vec<Option<(String, String, i64, i64)>> = self.run_grouped(&READ_SESSIONS_SCRIPT, sessions).await?;
         Ok(sessions
             .iter()
             .zip(raw)
             .map(|(&(user_id, session_key), raw)| match raw {
-                Some((info, user, expires_at_ms)) => parse_session(user_id, session_key, &info, &user, expires_at_ms),
+                Some((info, user, expires_at_ms, created_at_ms)) => {
+                    parse_session(user_id, session_key, &info, &user, created_at_ms, expires_at_ms)
+                }
                 None => Err(UserSessionError::SessionExpired),
             })
             .collect())
@@ -235,12 +239,12 @@ fn parse_session(
     session_key: SessionKey,
     info: &str,
     user: &str,
+    created_at_ms: i64,
     expires_at_ms: i64,
 ) -> Result<CurrentUser, UserSessionError> {
     #[derive(Deserialize)]
     #[serde(rename_all = "camelCase")]
     struct SessionInfo {
-        created_at: DateTime<Utc>,
         fingerprint: String,
     }
 
@@ -257,6 +261,10 @@ fn parse_session(
         serde_json::from_str(info).map_err(|err| invalid_stored("invalid stored session metadata", err))?;
     let user: SessionUser =
         serde_json::from_str(user).map_err(|err| invalid_stored("invalid stored session user data", err))?;
+    let session_start = Utc
+        .timestamp_millis_opt(created_at_ms)
+        .single()
+        .ok_or(UserSessionError::SessionExpired)?;
     let session_end = Utc
         .timestamp_millis_opt(expires_at_ms)
         .single()
@@ -265,7 +273,7 @@ fn parse_session(
     Ok(CurrentUser {
         user_id,
         key: session_key,
-        session_start: info.created_at,
+        session_start,
         session_end,
         name: user.name,
         is_email_confirmed: user.is_email_confirmed,

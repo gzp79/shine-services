@@ -5,6 +5,8 @@ use thiserror::Error as ThisError;
 pub enum TokenError {
     #[error("Retry limit reached for token creation")]
     RetryLimitReached,
+    #[error("Too many active tokens")]
+    TooManyTokens,
     #[error(transparent)]
     IdentityError(#[from] IdentityError),
 }

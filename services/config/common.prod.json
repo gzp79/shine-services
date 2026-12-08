@@ -12,7 +12,7 @@
   },
   "telemetry": {
     "allowReconfigure": true,
-    "defaultLevel": "info",
+    "defaultLevel": "warn",
     "logging": {
       "type": "console",
       "format": "compact"

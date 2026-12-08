@@ -266,4 +266,4 @@ the query, form and headers) stays in `routes/`; it reaches the shared types thr
 | Doc | Load when |
 |---|---|
 | `docs/services/identity/email-normalization.html` | working on email validation, normalisation, or login credential logic (identity) |
-| `docs/shared/db-migrations.html` | adding or reviewing database migrations |
+| `docs/shared/db-migrations.md` | adding or reviewing database migrations, running a service's migrations anywhere (startup, a test fixture): the history table is `__migration__<service>` |

@@ -1,3 +1,4 @@
+use super::*;
 use crate::{
     models::{Identity, IdentityKind, Session, SessionError},
     repositories::session::{redis::RedisSessionDb, SessionDb, Sessions},
@@ -32,6 +33,126 @@ async fn create_db_with(ttl_seconds: u64, max_age_seconds: u64) -> impl SessionD
 
 async fn create_db() -> impl SessionDb {
     create_db_with(1000, 100_000).await
+}
+
+fn test_site_info() -> SiteInfo {
+    SiteInfo {
+        agent: "test".into(),
+        country: None,
+        region: None,
+        city: None,
+    }
+}
+
+/// Sets (or removes with `None`) the `created_at` epoch milliseconds of a stored session, the way a test controls
+/// the creation time that the store takes from the Redis clock.
+async fn set_stored_created_at(user_id: Uuid, session_key: &SessionKey, created_at_ms: Option<i64>) {
+    let cns = get_redis_cns_as(RedisUser::Identity);
+    let redis = db::redis::create_redis_pool(TEST_STAGE, cns.as_str()).await.unwrap();
+    let mut connection = redis.get().await.unwrap();
+    let hash_key = format!("session:{{{:02x}}}:{}", user_id.as_bytes()[0] % 64, user_id.as_simple());
+    let field = format!("{}:created_at", session_key.key_hash());
+    match created_at_ms {
+        Some(created_at_ms) => {
+            let _: i64 = redis::cmd("HSET")
+                .arg(&hash_key)
+                .arg(&field)
+                .arg(created_at_ms)
+                .query_async(&mut *connection)
+                .await
+                .unwrap();
+        }
+        None => {
+            let _: i64 = redis::cmd("HDEL")
+                .arg(&hash_key)
+                .arg(&field)
+                .query_async(&mut *connection)
+                .await
+                .unwrap();
+        }
+    }
+}
+
+#[test]
+async fn the_creation_time_comes_from_the_store_clock_as_epoch() {
+    let session_manager = SessionService::new(create_db().await);
+    let identity = test_identity();
+    let fingerprint = ClientFingerprint::from_agent("test".into()).unwrap();
+
+    let (session, key) = session_manager
+        .create(&identity, vec![], false, &fingerprint, &test_site_info())
+        .await
+        .unwrap();
+    // the clocks of the test and of Redis are the same machine's, they only differ by the latency
+    assert!((Utc::now() - session.info.created_at).num_seconds().abs() < 5);
+
+    let created_at_ms = 1_700_000_000_123;
+    set_stored_created_at(identity.id, &key, Some(created_at_ms)).await;
+    let found = session_manager.find(identity.id, &key).await.unwrap().unwrap();
+    assert_eq!(created_at_ms, found.info.created_at.timestamp_millis());
+    let listed = session_manager.find_all(identity.id).await.unwrap();
+    assert_eq!(created_at_ms, listed[0].info.created_at.timestamp_millis());
+
+    session_manager.remove_all(identity.id).await.unwrap();
+}
+
+#[test]
+async fn a_session_without_a_stored_creation_time_is_purged() {
+    let session_manager = SessionService::new(create_db().await);
+    let identity = test_identity();
+    let fingerprint = ClientFingerprint::from_agent("test".into()).unwrap();
+
+    let (_, key) = session_manager
+        .create(&identity, vec![], false, &fingerprint, &test_site_info())
+        .await
+        .unwrap();
+    set_stored_created_at(identity.id, &key, None).await;
+
+    assert!(session_manager.find(identity.id, &key).await.unwrap().is_none());
+    assert!(session_manager.find_all(identity.id).await.unwrap().is_empty());
+
+    session_manager.remove_all(identity.id).await.unwrap();
+}
+
+#[test]
+async fn create_over_the_limit_revokes_the_session_expiring_first() {
+    let session_manager = SessionService::new(create_db().await);
+    let max_sessions = MAX_SESSIONS_PER_USER;
+
+    let identity = Identity {
+        id: Uuid::new_v4(),
+        kind: IdentityKind::User,
+        name: "user".into(),
+        email: None,
+        is_email_confirmed: false,
+        created: Utc::now(),
+    };
+    let fingerprint = ClientFingerprint::from_agent("test".into()).unwrap();
+    let site_info = SiteInfo {
+        agent: "test".into(),
+        country: None,
+        region: None,
+        city: None,
+    };
+
+    let mut keys = Vec::new();
+    for _ in 0..=max_sessions {
+        let (_, key) = session_manager
+            .create(&identity, vec![], false, &fingerprint, &site_info)
+            .await
+            .unwrap();
+        keys.push(key);
+        // expiries are in milliseconds, keep the creations apart to have a clear order
+        tokio::time::sleep(std::time::Duration::from_millis(2)).await;
+    }
+
+    assert!(session_manager.find(identity.id, &keys[0]).await.unwrap().is_none());
+    for key in &keys[1..] {
+        assert!(session_manager.find(identity.id, key).await.unwrap().is_some());
+    }
+    assert_eq!(max_sessions, session_manager.find_all(identity.id).await.unwrap().len());
+
+    session_manager.remove_all(identity.id).await.unwrap();
 }
 
 #[test]
@@ -277,13 +398,13 @@ async fn storing_an_existing_key_is_a_conflict_and_keeps_the_first_session() {
 
     let mut ctx = db.create_context().await.unwrap();
     ctx.store_session(
-        Utc::now(),
         key_hash.clone(),
         "fp".into(),
         &site_info,
         &identity,
         vec![],
         false,
+        MAX_SESSIONS_PER_USER,
     )
     .await
     .unwrap();
@@ -292,13 +413,13 @@ async fn storing_an_existing_key_is_a_conflict_and_keeps_the_first_session() {
     other.name = "second".into();
     let conflict = ctx
         .store_session(
-            Utc::now(),
             key_hash.clone(),
             "fp".into(),
             &site_info,
             &other,
             vec![],
             false,
+            MAX_SESSIONS_PER_USER,
         )
         .await;
     assert!(matches!(conflict, Err(SessionError::KeyConflict)), "{conflict:?}");
@@ -639,7 +760,7 @@ async fn creating_a_session_removes_the_expired_entries_of_the_user() {
     tokio::time::sleep(std::time::Duration::from_millis(1200)).await;
     let (_, new_key) = create_session_for(&long_session_manager, &identity).await;
 
-    // four fields per session: only the two live sessions are left
+    // five fields per session: only the two live sessions are left
     let redis = db::redis::create_redis_pool(TEST_STAGE, &get_redis_cns())
         .await
         .unwrap();
@@ -653,7 +774,7 @@ async fn creating_a_session_removes_the_expired_entries_of_the_user() {
         .query_async(&mut *redis.get().await.unwrap())
         .await
         .unwrap();
-    assert_eq!(fields, 8, "the expired entry is removed by the create");
+    assert_eq!(fields, 10, "the expired entry is removed by the create");
     for key in [&living_key, &new_key] {
         assert!(long_session_manager.find(identity.id, key).await.unwrap().is_some());
     }
@@ -676,13 +797,13 @@ async fn storing_an_existing_key_is_a_conflict_even_when_the_session_expired() {
 
     let mut ctx = short_db.create_context().await.unwrap();
     ctx.store_session(
-        Utc::now(),
         key_hash.clone(),
         "fp".into(),
         &site_info,
         &identity,
         vec![],
         false,
+        MAX_SESSIONS_PER_USER,
     )
     .await
     .unwrap();
@@ -691,13 +812,13 @@ async fn storing_an_existing_key_is_a_conflict_even_when_the_session_expired() {
         .await
         .unwrap()
         .store_session(
-            Utc::now(),
             "ef".repeat(32),
             "fp".into(),
             &site_info,
             &identity,
             vec![],
             false,
+            MAX_SESSIONS_PER_USER,
         )
         .await
         .unwrap();
@@ -705,13 +826,13 @@ async fn storing_an_existing_key_is_a_conflict_even_when_the_session_expired() {
     tokio::time::sleep(std::time::Duration::from_millis(1200)).await;
     let conflict = ctx
         .store_session(
-            Utc::now(),
             key_hash.clone(),
             "fp".into(),
             &site_info,
             &identity,
             vec![],
             false,
+            MAX_SESSIONS_PER_USER,
         )
         .await;
     assert!(matches!(conflict, Err(SessionError::KeyConflict)), "{conflict:?}");

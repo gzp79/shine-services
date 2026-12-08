@@ -33,7 +33,7 @@
       "allowedRedirectUrls": [
         "^https:\\/\\/([a-zA-Z0-9-]+\\.)*local\\.scytta\\.com(:\\d+)?(\\/.*)?$"
       ],
-      "superUserApiKeyHash": "$2b$05$0OWeMQAQuh9kmD642a0ZHeVl6VNa2g.z1HTI2rrQ3RPkmxoCNUohG",
+      "superUserApiKeyHash": "909b93b89a3b58c76a0a7437cbc5423a74668c7932f393d12f37d1d8ab4355fc",
       "pageRedirectTime": 0,
       "pageErrorDetail": true,
       "externalLoginCookieSecret": "J6leERkPT8a5xz5d6VlMIBCwUGA9vMA2OxVBcCi6sMBheHQZ474lcGhEhchBxxqz9uahTpur4X6oEqX8DECcXA",

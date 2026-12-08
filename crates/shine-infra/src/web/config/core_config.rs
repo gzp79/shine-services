@@ -37,7 +37,7 @@ impl CoreConfig {
             builder = builder.add_source(File::from(version_path));
         } else {
             tracing::warn!("No version file found at {}", version_path.display());
-            builder = builder.set_override("version", "custom")?;
+            builder = builder.set_override("version", "MISSING")?;
         }
 
         builder = builder
@@ -47,6 +47,11 @@ impl CoreConfig {
         let s = builder.build()?;
         let cfg: CoreConfig = s.try_deserialize()/*.inspect(|a| tracing::error!("{a:#?}"))*/?;
 
+        tracing::error!(
+            "Loaded core configuration. Version: [{}], stage: [{}]",
+            cfg.version,
+            cfg.stage
+        );
         tracing::debug!("pre-init configuration: {cfg:#?}");
         Ok(cfg)
     }

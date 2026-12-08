@@ -22,7 +22,25 @@ pub trait Tokens {
         token_hash: &str,
     ) -> impl Future<Output = Result<Option<TokenInfo>, IdentityError>> + Send;
 
+    /// List the active (not expired) tokens of a user, the newest first.
     fn find_by_user(&mut self, user_id: &Uuid) -> impl Future<Output = Result<Vec<TokenInfo>, IdentityError>> + Send;
+
+    /// Limit the number of tokens of a given kind for a user by
+    /// deleting the expired ones and the ones that expire first.
+    /// Return how many were removed.
+    fn trim_tokens_by_user(
+        &mut self,
+        user_id: Uuid,
+        kind: TokenKind,
+        keep: i64,
+    ) -> impl Future<Output = Result<u64, IdentityError>> + Send;
+
+    /// Count the active (not expired) tokens of a user of the given kind.
+    fn count_active_by_kind(
+        &mut self,
+        user_id: Uuid,
+        kind: TokenKind,
+    ) -> impl Future<Output = Result<i64, IdentityError>> + Send;
 
     fn delete_token_by_hash(
         &mut self,

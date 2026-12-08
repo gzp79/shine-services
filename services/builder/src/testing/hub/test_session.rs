@@ -18,7 +18,6 @@ impl TestSession {
         let key_hash = session_key.key_hash();
         let hash_key = format!("session:{{{:02x}}}:{}", user_id.as_bytes()[0] % 64, user_id.as_simple());
         let info = serde_json::json!({
-            "createdAt": "2026-01-01T00:00:00Z",
             "fingerprint": "",
             "agent": "test",
             "country": null,
@@ -26,6 +25,7 @@ impl TestSession {
             "city": null
         });
         let user = serde_json::json!({ "name": "test", "isEmailConfirmed": false, "isLinked": false, "roles": [] });
+        let created_at = SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_millis();
         let expires_at = (SystemTime::now() + Duration::from_secs(120))
             .duration_since(UNIX_EPOCH)
             .unwrap()
@@ -39,6 +39,7 @@ impl TestSession {
                     (format!("{key_hash}:user"), user.to_string()),
                     (format!("{key_hash}:expires_at"), expires_at.to_string()),
                     (format!("{key_hash}:max_expires_at"), expires_at.to_string()),
+                    (format!("{key_hash}:created_at"), created_at.to_string()),
                 ],
             )
             .expire(&hash_key, 120)

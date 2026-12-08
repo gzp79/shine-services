@@ -2,7 +2,6 @@ use crate::{
     models::{Identity, Session, SessionError},
     repositories::session::{SessionDb, Sessions},
 };
-use chrono::Utc;
 use ring::rand::SystemRandom;
 use shine_infra::{
     session::SessionKey,
@@ -10,6 +9,9 @@ use shine_infra::{
     web::extracts::{ClientFingerprint, SiteInfo},
 };
 use uuid::Uuid;
+
+/// The most sessions a user holds. Creating one over it silently removes the sessions that expire first.
+const MAX_SESSIONS_PER_USER: usize = 20;
 
 pub struct SessionService<DB: SessionDb> {
     db: DB,
@@ -38,7 +40,6 @@ where
         fingerprint: &ClientFingerprint,
         site_info: &SiteInfo,
     ) -> Result<(Session, SessionKey), SessionError> {
-        let created_at = Utc::now();
         let fingerprint = fingerprint.to_string();
         let session_key = SessionKey::new_random(&self.random)?;
         let session_key_hash = traced_hash_key(&session_key);
@@ -46,13 +47,13 @@ where
         let mut db = self.db.create_context().await?;
         let session = db
             .store_session(
-                created_at,
                 session_key_hash,
                 fingerprint,
                 site_info,
                 identity,
                 roles,
                 is_linked,
+                MAX_SESSIONS_PER_USER,
             )
             .await?;
         Ok((session, session_key))

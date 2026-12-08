@@ -6,7 +6,7 @@ use axum_extra::{
 };
 use serde::{Deserialize, Serialize};
 use shine_infra::{
-    session::{CheckedCurrentUser, PermissionError},
+    session::CheckedCurrentUser,
     web::{
         extracts::{ValidatedJson, ValidatedPath},
         responses::{IntoProblemResponse, Problem, ProblemConfig, ProblemResponse},
@@ -72,24 +72,14 @@ pub async fn add_user_role(
     ValidatedPath(path): ValidatedPath<PathParams>,
     ValidatedJson(params): ValidatedJson<AddUserRole>,
 ) -> Result<Json<UserRoles>, ProblemResponse> {
-    if let (Some(auth_key), Some(master_key_hash)) = (
-        auth_key.map(|auth| auth.token().to_owned()),
-        &state.auth_config().super_user_api_key_hash,
-    ) {
-        tracing::trace!("Using api key");
-        if !bcrypt::verify(auth_key, master_key_hash).unwrap_or(false) {
-            return Err(
-                PermissionError::MissingPermission(permissions::UPDATE_ANY_USER_ROLE).into_response(&problem_config)
-            );
-        }
-    } else {
-        tracing::trace!("Using cookie");
-        state
-            .permission_service()
-            .get_permissions(&user)
-            .check(permissions::UPDATE_ANY_USER_ROLE)
-            .map_err(|err| err.into_response(&problem_config))?;
-    }
+    state
+        .permission_handler()
+        .require_permission_with_api_key(
+            &user,
+            auth_key.as_ref().map(|auth| auth.token()),
+            permissions::UPDATE_ANY_USER_ROLE,
+        )
+        .map_err(|err| err.into_response(&problem_config))?;
 
     let roles = state
         .role_service()
@@ -124,24 +114,14 @@ pub async fn get_user_roles(
     auth_key: Option<TypedHeader<Authorization<Bearer>>>,
     ValidatedPath(path): ValidatedPath<PathParams>,
 ) -> Result<Json<UserRoles>, ProblemResponse> {
-    if let (Some(auth_key), Some(master_key_hash)) = (
-        auth_key.map(|auth| auth.token().to_owned()),
-        &state.auth_config().super_user_api_key_hash,
-    ) {
-        tracing::trace!("Using api key");
-        if !bcrypt::verify(auth_key, master_key_hash).unwrap_or(false) {
-            return Err(
-                PermissionError::MissingPermission(permissions::READ_ANY_USER_ROLE).into_response(&problem_config)
-            );
-        }
-    } else {
-        tracing::trace!("Using cookie");
-        state
-            .permission_service()
-            .get_permissions(&user)
-            .check(permissions::READ_ANY_USER_ROLE)
-            .map_err(|err| err.into_response(&problem_config))?;
-    }
+    state
+        .permission_handler()
+        .require_permission_with_api_key(
+            &user,
+            auth_key.as_ref().map(|auth| auth.token()),
+            permissions::READ_ANY_USER_ROLE,
+        )
+        .map_err(|err| err.into_response(&problem_config))?;
 
     let roles = state
         .role_service()
@@ -188,24 +168,14 @@ pub async fn delete_user_role(
     ValidatedPath(path): ValidatedPath<PathParams>,
     ValidatedJson(params): ValidatedJson<DeleteUserRole>,
 ) -> Result<Json<UserRoles>, ProblemResponse> {
-    if let (Some(auth_key), Some(master_key)) = (
-        auth_key.map(|auth| auth.token().to_owned()),
-        &state.auth_config().super_user_api_key_hash,
-    ) {
-        tracing::trace!("Using api key");
-        if !bcrypt::verify(auth_key, master_key).unwrap_or(false) {
-            return Err(
-                PermissionError::MissingPermission(permissions::UPDATE_ANY_USER_ROLE).into_response(&problem_config)
-            );
-        }
-    } else {
-        tracing::trace!("Using cookie");
-        state
-            .permission_service()
-            .get_permissions(&user)
-            .check(permissions::UPDATE_ANY_USER_ROLE)
-            .map_err(|err| err.into_response(&problem_config))?;
-    }
+    state
+        .permission_handler()
+        .require_permission_with_api_key(
+            &user,
+            auth_key.as_ref().map(|auth| auth.token()),
+            permissions::UPDATE_ANY_USER_ROLE,
+        )
+        .map_err(|err| err.into_response(&problem_config))?;
 
     let roles = state
         .role_service()
@@ -219,19 +189,4 @@ pub async fn delete_user_role(
         })?;
 
     Ok(Json(UserRoles { roles }))
-}
-
-#[cfg(test)]
-mod test {
-    use rand::{distr::Alphanumeric, rng, RngExt};
-
-    #[test]
-    #[ignore = "This is not a test but a helper to generate master key"]
-    fn generate_master_key() {
-        let key: String = rng().sample_iter(&Alphanumeric).take(32).map(char::from).collect();
-
-        let hash = bcrypt::hash(&key, 12).unwrap();
-        println!("key: {key}");
-        println!("hash: {hash}");
-    }
 }
