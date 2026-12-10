@@ -15,12 +15,9 @@ export type ClaimRef = {
 
 // One typed output of a detector, which a schema maps to an action. `T` is the value the action receives.
 export type Signal<T> = {
-    // `<detector id>.<output>`
     readonly id: string;
     readonly detector: DetectorDefinition;
-    // Name of the detector output this signal reads
     readonly output: string;
-    // The value a held signal reports when its action is released
     readonly rest?: T;
 };
 

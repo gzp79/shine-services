@@ -60,7 +60,6 @@ export type OutputTypes = Record<string, unknown>;
 
 export type OutputMeta<T = unknown> = {
     claim?: string;
-    // The value a held output reports when its action is released
     rest?: T;
 };
 

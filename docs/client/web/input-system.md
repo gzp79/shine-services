@@ -249,6 +249,7 @@ The catalog is small and explicit; apps import `input` and never write ids. Each
 | `pointer.left / right / middle` `.tap`, `.longTap` | `Point` | `PointerGesture(button)` |
 | `pointer.*` `.drag.start`, `.drag.end`, `.longDrag.start`, `.longDrag.end` | `Point` | same |
 | `pointer.*` `.drag.delta`, `.longDrag.delta` | `Point` (cur minus prev) | same |
+| `pointer.*` `.drag.move`, `.longDrag.move` | `DragStep` (start, prev, cur) | same |
 | `touch.finger.*` | same shape as a pointer button | `TouchGesture` |
 | `touch.pinch.start / move / end` | `PinchStep` | `Pinch` |
 | `touch.stroke`, `pointer.stroke` | `Point[]` | `Stroke(source, toggle key)` |
@@ -293,6 +294,7 @@ The catalog is small and explicit; apps import `input` and never write ids. Each
 | `client/web/src/engine/input/input-system.ts` | `inputSystem(state)` builder and the `InputSystem` runtime: `use`, `update`, `dispose`, switching. |
 | `client/web/src/engine/input/raw-input.ts` | Central browser subscriptions, pointer capture, blur and cancel handling. |
 | `client/web/src/engine/input/detectors/detector.ts` | Detector contract: feed event, `isActive`, `cancel`, `dispose`, `state`. |
+| `client/web/src/engine/input/detectors/constants.ts` | Default hold time and move threshold of a press. |
 | `client/web/src/engine/input/detectors/press-outputs.ts` | `PressOutputs` and their claims, shared by the mouse and touch press detectors. |
 | `client/web/src/engine/input/detectors/press-recognizer.ts` | Device-free press logic: threshold, hold time, four outcomes, claims. |
 | `client/web/src/engine/input/detectors/pointer-gesture.ts` | Mouse and pen button adapter of the press recognizer. |
