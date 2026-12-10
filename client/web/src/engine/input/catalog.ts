@@ -42,11 +42,11 @@ function strokes(detector: ReturnType<typeof stroke>) {
 }
 
 const pointerDefinitions = {
-    left: pointerGesture('left'),
-    middle: pointerGesture('middle'),
-    right: pointerGesture('right')
+    left: pointerGesture('left', { longPress: true }),
+    middle: pointerGesture('middle', { longPress: true }),
+    right: pointerGesture('right', { longPress: true })
 };
-const touchFinger = touchGesture();
+const touchFinger = touchGesture({ longPress: true });
 const touchPinch = pinch();
 const wheelDefinition = wheel();
 const hoverDefinition = hover();

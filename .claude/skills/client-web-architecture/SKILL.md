@@ -21,7 +21,7 @@ description: >
 | `scene/` | Scene-graph classes meant to be added to the Three.js scene |
 | `scene/instancing/` | GPU instanced-mesh rendering subsystem |
 | `compositor/` | Renderer/scene setup, debug panel, perf metrics |
-| `input/` | Raw detectors → schemas → input state pipeline |
+| `input/` | Typed input system: detectors → signals → schemas → game actions |
 | `utils/` | Small stateless helpers; private modules re-exported via a barrel — always import from the barrel |
 
 ## Game — central store (`engine/game.ts`)
@@ -37,8 +37,8 @@ Infra everything else depends on. Passed as constructor args.
 | `renderContext` | `RenderContext` | WebGPU renderer + Three.js scene |
 | `debugPanel` | `DebugPanel` | lil-gui debug UI |
 | `performanceMetrics` | `PerformanceMetrics` | frame/GPU stats |
-| `inputState` | `InputState` | per-frame input accumulator |
-| `inputManager` | `InputManager` | DOM → schemas → inputState |
+| `inputState` | `InputState` (`game/input-state.ts`) | per-frame input accumulator with the game's input actions |
+| `inputSystem` | `InputSystem` | DOM → detectors → schemas → inputState actions |
 
 ### Resources
 Domain data stores. Read/write own state, may fire events, no direct cross-resource calls.
@@ -75,14 +75,14 @@ Rule: no DOM event controls game logic directly. DOM → `InputState` → system
 ## Input pipeline
 
 ```
-DOM → Raw detectors (raw/*.ts)
-    → Schemas (schemas/*.ts) — gesture composition + conflict rules
-    → InputManager — single active schema at a time (no-steal while busy)
-    → InputState — per-frame accumulator; cleared by ClearInputStateSystem
+DOM → RawInput (one listener per event type)
+    → Detectors (one per definition, shared by all schemas) → typed signals
+    → Schema mappings + exclusive groups (game/input-schemas.ts)
+    → InputSystem — one active schema at a time, auto-switch only while idle
+    → InputState actions (game/input-state.ts) — cleared by ClearInputStateSystem
 ```
 
-`InputState` fields: `pointerPos`, `moveSpeed`, `rotateSpeed`, `zoomSpeed`,
-`pendingMoveTo`, `pendingRotateBy`, `pendingZoomBy`, `pendingInteracts[]`, `pendingSchemaChange`.
+Apps map `input.*` sources (`engine/input/catalog.ts`) to actions with `schema<State>(name).map(source, (s) => s.actions.x)`. `InputState` fields: `pointerPos`, `moveSpeed`, `rotateSpeed`, `zoomSpeed`, `pendingMoveTo`, `pendingRotateBy`, `pendingZoomBy`, `pendingInteracts[]`.
 
 ## Experiments (`experiments/`)
 
@@ -102,6 +102,6 @@ See `experiments/hex-mesh/` or `experiments/cdt/` as reference.
 
 | Doc | Load when |
 |---|---|
-| `docs/client/web/input-system.html` | working on anything in `engine/input/` |
+| `docs/client/web/input-system.md` | working on anything in `engine/input/` |
 | `docs/client/web/chunk-lifecycle.html` | working on world streaming, chunk load/unload, or `WorldReferenceSystem` |
 | `docs/client/web/world-reference-change.html` | working on world rebase, coordinate rebasing, or `WorldReferenceSystem` events |

@@ -154,6 +154,18 @@ describe('InputSystem', () => {
         expect(other.log).toEqual(['move:0,1']);
     });
 
+    it('a disabled system lets go of what is held and ignores input', () => {
+        build();
+        key(window, 'keydown', 'Shift');
+        system!.enabled = false;
+        key(window, 'keydown', 'w');
+        container.dispatchEvent(new WheelEvent('wheel', { deltaY: 5 }));
+        system!.enabled = true;
+        container.dispatchEvent(new WheelEvent('wheel', { deltaY: 6 }));
+
+        expect(state.log).toEqual(['run:true', 'run:false', 'zoom:6']);
+    });
+
     it('dispose removes the listeners', () => {
         const remove = vi.spyOn(container, 'removeEventListener');
         build();

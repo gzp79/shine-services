@@ -1,5 +1,6 @@
 // @vitest-environment jsdom
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { Claim, ExclusiveGroup } from '../claim';
 import { RawInput } from '../raw-input';
 import { key, record } from '../test-dom';
 import { keyAxis1d, keyAxis2d } from './key-axis';
@@ -97,5 +98,25 @@ describe('key detectors', () => {
 
         expect(log).toEqual(['hold:true', 'hold:false']);
         expect(detector.isActive()).toBe(false);
+    });
+
+    it('holds its claim while a key is down and ignores keys while a group holds it', () => {
+        const detector = keyAxis1d({ negative: 'q', positive: 'e' }).create(raw);
+        raw.attach([detector]);
+        const log = record(detector, ['value']);
+        const other = new Claim('other');
+        new ExclusiveGroup('g', [detector.claimFor('value'), other]).attach();
+
+        key(window, 'keydown', 'e');
+        expect(detector.claimFor('value').held).toBe(true);
+        expect(other.permits()).toBe(false);
+        key(window, 'keyup', 'e');
+        expect(other.permits()).toBe(true);
+
+        other.tryClaim();
+        key(window, 'keydown', 'e');
+        key(window, 'keyup', 'e');
+
+        expect(log).toEqual(['value:1', 'value:0']);
     });
 });

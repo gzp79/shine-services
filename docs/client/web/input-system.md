@@ -276,6 +276,8 @@ The catalog is small and explicit; apps import `input` and never write ids. Each
 | Lost input | blur, `pointercancel` and `lostpointercapture` cancel gestures and release keys |
 | Default prevention | context menu is suppressed only while a right-button detector exists; `touch-action: none` only while a touch detector exists |
 | Build checks | `build` fails for no schema, a repeated schema name, an unknown initial schema, two definitions with one id or one physical source, a mapped output or a group claim the detector does not have; nothing stays attached when it fails |
+| Keys | a key detector holds its claim from the first key down to the last key up; keys pressed while a group holds the claim do nothing |
+| Enabled | `enabled = false` cancels everything, lets go of held values and drops browser events without preventing their defaults |
 | Dispose | detectors let go silently: no action is called while the system is torn down |
 
 ## File map
@@ -283,14 +285,14 @@ The catalog is small and explicit; apps import `input` and never write ids. Each
 | File | Role |
 |---|---|
 | `client/web/src/engine/input/index.ts` | Public barrel; it hides the claim internals. |
-| `client/web/src/engine/input/types.ts` | `Point` (`Vec2`), `PointPair`, `PinchStep`. |
+| `client/web/src/engine/input/types.ts` | `Point`, `PointPair`, `DragStep`, `PinchStep`. |
 | `client/web/src/engine/input/source.ts` | `Signal<T>`, `signal()`, `InputSource`, `source()`, the claim behind them. |
 | `client/web/src/engine/input/catalog.ts` | The `input` source catalog and the shared detector definitions behind it. |
 | `client/web/src/engine/input/schema.ts` | `schema(name)` builder: typed `map`, `exclusiveGroup`, build-time validation. |
 | `client/web/src/engine/input/claim.ts` | `Claim` and the exclusive group runtime (first activation wins). |
 | `client/web/src/engine/input/input-system.ts` | `inputSystem(state)` builder and the `InputSystem` runtime: `use`, `update`, `states`, `dispose`, switching and auto-switching (`autoSwitch`, `onSwitch`, `initial` options). |
 | `client/web/src/engine/input/raw-input.ts` | Central browser subscriptions, pointer capture, blur and cancel handling. |
-| `client/web/src/engine/input/detectors/detector.ts` | Detector contract: feed event, `isActive`, `cancel`, `dispose`, `state`. |
+| `client/web/src/engine/input/detector.ts` | Detector contract, `detectorDefinition`, and the `DetectorBase` class the detectors extend. |
 | `client/web/src/engine/input/detectors/constants.ts` | Defaults of the detectors: press hold time and move threshold, wheel units, stroke length, gamepad dead zone. |
 | `client/web/src/engine/input/detectors/press-recognizer.ts` | Device-free press logic (threshold, hold time, four outcomes, claims) and the `PressOutputs` shared by the mouse and touch press detectors. |
 | `client/web/src/engine/input/detectors/pointer-gesture.ts` | Mouse and pen button adapter of the press recognizer. |
@@ -303,13 +305,10 @@ The catalog is small and explicit; apps import `input` and never write ids. Each
 | `client/web/src/engine/input/detectors/wheel.ts` | Wheel scroll with pointer position. |
 | `client/web/src/engine/input/detectors/hover.ts` | Hover position and leave. |
 | `client/web/src/engine/input/detectors/gamepad.ts` | Polled sticks and buttons with dead zone. |
-| `client/web/src/engine/input/pinch-delta.ts` | `pinchDelta` helper for apps that turn a pinch into pan, zoom and rotation. |
-| `client/web/src/engine/input/test-dom.ts` | Test helpers: event dispatchers, `spy`. |
+| `client/web/src/engine/input/test-dom.ts` | Test helpers: event dispatchers and `record`. |
 | `client/web/src/game/input-state.ts` | The game's state with its action properties. |
 | `client/web/src/game/input-schemas.ts` | The game's schemas. |
-| `client/web/src/experiments/pixel-map/pixel-map-input-state.ts` | The pixel map's state with its action properties. |
-| `client/web/src/experiments/pixel-map/pixel-map-input-schemas.ts` | The pixel map's schemas. |
-| `client/web/src/experiments/input-control/index.ts` | Experiment that logs every source. |
+| `client/web/src/experiments/input-control/index.ts` | Experiment that logs every source, for trying them by hand. |
 
 <details data-agent="implementation">
 <summary>Why a selector target instead of global Action descriptors</summary>
@@ -353,6 +352,6 @@ A `Claim` can be a member of several groups; `tryClaim()` is granted when the cl
 | 12 | `autoSwitch` only while the active schema is idle; shared detector never switches | state |
 | 13 | Key held through a switch needs a new press; nothing replayed | state |
 | 14 | Gamepad dead zone and normalization; a held stick stays silent after a cancel until it is neutral | callback |
-| 15 | Game schemas: tap and drag move the cursor, right drag rotates, chord tap during right drag fires, second drag denied | callback |
+| 15 | Game schemas: tap and drag move the cursor, WASD excludes a left drag, right drag rotates, wheel zooms, a finger on an idle desktop switches to touch | callback |
 
 </details>

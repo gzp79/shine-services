@@ -1,24 +1,4 @@
 export const InputConst = {
-    MOVE_KEY_UP: 'w',
-    MOVE_KEY_LEFT: 'a',
-    MOVE_KEY_DOWN: 's',
-    MOVE_KEY_RIGHT: 'd',
-    MOVE_KEY_SPRINT: 'shift',
-    MOVE_KEYS: ['w', 'a', 's', 'd', 'shift'] as readonly string[],
-
-    ROTATE_KEY_LEFT: 'q',
-    ROTATE_KEY_RIGHT: 'e',
-    ROTATE_KEYS: ['q', 'e'] as readonly string[],
-
-    ZOOM_KEY_IN: 'r',
-    ZOOM_KEY_OUT: 'f',
-    ZOOM_KEYS: ['r', 'f'] as readonly string[],
-
-    TAP_THRESHOLD_MS: 500,
-    LONG_PRESS_MS: 500,
-    PINCH_TIMING_MS: 300,
-    MOVE_THRESHOLD_PX: 6,
-
     ROTATE_SENSITIVITY: 0.005, // radians per pixel
     ZOOM_SENSITIVITY: 0.5 // zoom speed multiplier for mouse wheel
 } as const;

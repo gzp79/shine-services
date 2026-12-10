@@ -27,6 +27,9 @@ export class RawInput implements DetectorHost {
     private readonly captures = new Map<number, number>();
     private savedTouchAction: string | null = null;
 
+    // While off, the browser events reach no detector and no default is prevented
+    enabled = true;
+
     constructor(readonly container: HTMLElement) {}
 
     // Installs the listeners the detectors need.
@@ -105,6 +108,7 @@ export class RawInput implements DetectorHost {
     }
 
     private dispatch(type: RawEventType, ev: Event): void {
+        if (!this.enabled) return;
         const route = routes[type];
         for (const detector of this.detectors) route.call(detector, ev);
     }

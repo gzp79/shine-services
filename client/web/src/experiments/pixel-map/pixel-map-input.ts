@@ -1,23 +1,18 @@
-import { InputConst } from '../../constants';
+import { input } from '../../engine/input/catalog';
+import { schema } from '../../engine/input/schema';
+import type { Point } from '../../engine/input/types';
 
-// Tells a click from the start of a camera drag, so painting does not fight the orbit controls.
-export class ClickTracker {
-    private start: { x: number; y: number; time: number } | null = null;
+// The state of the pixel map's input: a tap, with the mouse or a finger, says where to paint.
+// Dragging and pinching are left to the orbit controls.
+export class PixelMapInput {
+    constructor(private readonly onPaintAt: (pos: Point) => void) {}
 
-    down(x: number, y: number, time: number): void {
-        this.start = { x, y, time };
-    }
-
-    cancel(): void {
-        this.start = null;
-    }
-
-    // True if this release ends a click: short, and the pointer stayed in place.
-    up(x: number, y: number, time: number): boolean {
-        const start = this.start;
-        this.start = null;
-        if (!start) return false;
-        const moved = Math.hypot(x - start.x, y - start.y);
-        return moved <= InputConst.MOVE_THRESHOLD_PX && time - start.time <= InputConst.TAP_THRESHOLD_MS;
-    }
+    readonly actions = {
+        paintAt: (pos: Point): void => this.onPaintAt(pos)
+    };
 }
+
+export const pixelMapSchema = schema<PixelMapInput>('pixel-map')
+    .map(input.pointer.left.tap, (s) => s.actions.paintAt)
+    .map(input.touch.finger.tap, (s) => s.actions.paintAt)
+    .build();

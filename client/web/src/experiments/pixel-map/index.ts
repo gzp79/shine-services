@@ -1,9 +1,11 @@
 import { PixelMapStream } from '#wasm';
 import * as THREE from 'three';
+import { type InputSystem, inputSystem } from '../../engine/input/input-system';
+import type { Point } from '../../engine/input/types';
 import type { ConnectionState, StreamHub, StreamSubscription } from '../../engine/net/stream-hub';
 import type { SceneContext } from '../../engine/scene';
 import { Experiment } from '../experiment';
-import { ClickTracker } from './pixel-map-input';
+import { PixelMapInput, pixelMapSchema } from './pixel-map-input';
 import { PixelMapUi, statusText } from './pixel-map-ui';
 import { PixelMapView } from './pixel-map-view';
 
@@ -18,7 +20,7 @@ export class PixelMapExperiment extends Experiment {
     private readonly hub: StreamHub;
     private readonly ui: PixelMapUi;
     private readonly subscription: StreamSubscription;
-    private readonly clicks = new ClickTracker();
+    private readonly inputSystem: InputSystem<PixelMapInput>;
     private readonly raycaster = new THREE.Raycaster();
     private connectionState: ConnectionState = 'connecting';
     private resubscribeTimer: ReturnType<typeof setTimeout> | null = null;
@@ -53,10 +55,14 @@ export class PixelMapExperiment extends Experiment {
             };
         });
 
-        const canvas = this.renderer.domElement;
-        canvas.addEventListener('pointerdown', this.onPointerDown);
-        canvas.addEventListener('pointerup', this.onPointerUp);
-        canvas.addEventListener('pointercancel', this.onPointerCancel);
+        this.inputSystem = inputSystem(new PixelMapInput((pos) => this.paintAtScreen(pos)))
+            .schema(pixelMapSchema)
+            .build(context.container);
+    }
+
+    override setInputEnabled(enabled: boolean): void {
+        super.setInputEnabled(enabled);
+        this.inputSystem.enabled = enabled;
     }
 
     init(): void {
@@ -79,10 +85,7 @@ export class PixelMapExperiment extends Experiment {
     }
 
     override dispose(): void {
-        const canvas = this.renderer.domElement;
-        canvas.removeEventListener('pointerdown', this.onPointerDown);
-        canvas.removeEventListener('pointerup', this.onPointerUp);
-        canvas.removeEventListener('pointercancel', this.onPointerCancel);
+        this.inputSystem.dispose();
         this.clearResubscribeTimer();
         this.subscription.unsubscribe();
         this.view?.dispose();
@@ -129,31 +132,17 @@ export class PixelMapExperiment extends Experiment {
         this.resubscribeTimer = null;
     }
 
-    private onPointerDown = (event: PointerEvent): void => {
-        // A second finger makes it a pinch or pan, never a click.
-        if (!event.isPrimary) {
-            this.clicks.cancel();
-            return;
-        }
-        this.clicks.down(event.clientX, event.clientY, event.timeStamp);
-    };
-
-    private onPointerCancel = (): void => {
-        this.clicks.cancel();
-    };
-
-    private onPointerUp = (event: PointerEvent): void => {
-        if (!event.isPrimary || !this.clicks.up(event.clientX, event.clientY, event.timeStamp)) return;
-        const cell = this.pickCell(event);
+    private paintAtScreen(pos: Point): void {
+        const cell = this.pickCell(pos);
         if (cell) this.paint(cell.x, cell.y);
-    };
+    }
 
-    private pickCell(event: PointerEvent): { x: number; y: number } | null {
+    private pickCell(pos: Point): { x: number; y: number } | null {
         if (!this.view) return null;
         const rect = this.renderer.domElement.getBoundingClientRect();
         const ndc = new THREE.Vector2(
-            ((event.clientX - rect.left) / rect.width) * 2 - 1,
-            -(((event.clientY - rect.top) / rect.height) * 2 - 1)
+            ((pos.x - rect.left) / rect.width) * 2 - 1,
+            -(((pos.y - rect.top) / rect.height) * 2 - 1)
         );
         this.raycaster.setFromCamera(ndc, this.camera);
         const hit = this.raycaster.intersectObject(this.view.pickTarget)[0];

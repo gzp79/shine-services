@@ -36,7 +36,7 @@ type SchemaRuntime = {
 export class InputSystemBuilder<S> {
     private readonly schemas: SchemaDefinition<S>[] = [];
 
-    constructor(private readonly state: S) { }
+    constructor(private readonly state: S) {}
 
     schema(definition: SchemaDefinition<S>): this {
         this.schemas.push(definition);
@@ -107,8 +107,20 @@ export class InputSystem<S> {
         this.switchTo(this.runtimeOf(name), null);
     }
 
-    // Polls the gamepads. Call it once per frame.
+    get enabled(): boolean {
+        return this.raw.enabled;
+    }
+
+    // A disabled system lets go of what is held and ignores every input until it is enabled again.
+    set enabled(value: boolean) {
+        if (this.raw.enabled === value) return;
+        if (!value) this.cancelAll(null);
+        this.raw.enabled = value;
+    }
+
+    // Polls the gamepads and perform any per-frame updates for the detectors that require it.
     update(dt: number): void {
+        if (!this.raw.enabled) return;
         for (const detector of this.current.pollOrder) detector.poll?.(dt);
     }
 
@@ -217,12 +229,7 @@ export class InputSystem<S> {
         this.switching = true;
         try {
             const previous = this.current;
-            for (const detector of this.detectors.values()) if (detector !== except) detector.cancel();
-            // Whatever is still held at the old schema is let go
-            for (const mapping of previous.mappings) {
-                if (mapping.rest === undefined || mapping.last === undefined) continue;
-                if (JSON.stringify(mapping.last) !== JSON.stringify(mapping.rest)) mapping.deliver(mapping.rest);
-            }
+            this.cancelAll(except);
             for (const group of previous.groups) group.detach();
             this.current = next;
             for (const group of next.groups) group.attach();
@@ -230,6 +237,15 @@ export class InputSystem<S> {
             this.switching = false;
         }
         this.options.onSwitch?.(next.name);
+    }
+
+    // Cancels the detectors and lets go of whatever the active schema still holds
+    private cancelAll(except: Detector | null): void {
+        for (const detector of this.detectors.values()) if (detector !== except) detector.cancel();
+        for (const mapping of this.current.mappings) {
+            if (mapping.rest === undefined || mapping.last === undefined) continue;
+            if (JSON.stringify(mapping.last) !== JSON.stringify(mapping.rest)) mapping.deliver(mapping.rest);
+        }
     }
 
     // A device that the active schema does not use is picked up when the active one is idle

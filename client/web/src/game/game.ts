@@ -1,13 +1,14 @@
 import { AssetStore } from '../engine/assets/asset-store';
 import { DebugPanel } from '../engine/compositor/debug-panel';
 import { RenderContext } from '../engine/compositor/render-context';
-import { InputManager } from '../engine/input/input-manager';
-import { InputState } from '../engine/input/input-state';
+import { type InputSystem, inputSystem } from '../engine/input/input-system';
 import { TextSpriteFactory } from '../engine/resources/text-sprite';
 import type { Scene, SceneContext } from '../engine/scene';
 import { RtsCamera } from './avatar/rts-camera';
 import { WorldCursor } from './avatar/world-cursor';
 import type { GameSystem } from './game-system';
+import { desktopSchema, touchSchema } from './input-schemas';
+import { InputState } from './input-state';
 import { CameraFollowCursorSystem } from './systems/camera-follow-cursor-system';
 import { CameraViewportSystem } from './systems/camera-viewport-system';
 import { ClearInputStateSystem } from './systems/clear-input-state-system';
@@ -19,7 +20,7 @@ import { GameWorld } from './world/world';
 export class Game implements Scene {
     private readonly events: EventTarget;
     private readonly renderContext: RenderContext;
-    private readonly inputManager: InputManager;
+    private readonly inputSystem: InputSystem<InputState>;
     private readonly inputState: InputState;
     private readonly camera: RtsCamera;
     private readonly worldCursor: WorldCursor;
@@ -49,7 +50,7 @@ export class Game implements Scene {
         this.assets = new AssetStore(catalogBuilder);
 
         this.inputState = new InputState();
-        this.inputManager = new InputManager(this.inputState, container);
+        this.inputSystem = inputSystem(this.inputState).schema(desktopSchema).schema(touchSchema).build(container);
 
         this.worldCursor.showMesh = true;
         const controls = this.debugPanel.scope('Controls');
@@ -68,6 +69,7 @@ export class Game implements Scene {
     }
 
     frame(dt: number): void {
+        this.inputSystem.update(dt);
         for (const system of this.systems) {
             system.update(dt);
         }
@@ -75,11 +77,11 @@ export class Game implements Scene {
     }
 
     setInputEnabled(enabled: boolean): void {
-        this.inputManager.enabled = enabled;
+        this.inputSystem.enabled = enabled;
     }
 
     dispose(): void {
-        this.inputManager.dispose();
+        this.inputSystem.dispose();
         this.camera.dispose();
         this.worldCursor.dispose();
         for (const system of this.systems) {

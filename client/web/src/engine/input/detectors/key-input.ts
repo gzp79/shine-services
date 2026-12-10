@@ -25,7 +25,11 @@ export abstract class KeyDetector extends DetectorBase {
     private readonly held = new Set<string>();
     private readonly keys: ReadonlySet<string>;
 
-    constructor(keys: readonly string[]) {
+    // `claim` is the one the keys run under, as named by the outputs of the definition
+    constructor(
+        keys: readonly string[],
+        private readonly claim: string
+    ) {
         super();
         this.keys = new Set(keys.map((k) => k.toLowerCase()));
     }
@@ -36,7 +40,10 @@ export abstract class KeyDetector extends DetectorBase {
         if (!this.keys.has(key)) return;
         ev.preventDefault();
         if (this.held.has(key) || ev.repeat) return;
-        if (this.held.size === 0) this.beginInteraction();
+        if (this.held.size === 0) {
+            this.beginInteraction();
+            if (!this.claimFor(this.claim).tryClaim()) return;
+        }
         this.held.add(key);
         this.changed();
     }
@@ -45,6 +52,7 @@ export abstract class KeyDetector extends DetectorBase {
         const key = keyName(ev);
         if (!this.held.delete(key)) return;
         ev.preventDefault();
+        if (this.held.size === 0) this.releaseClaims();
         this.changed();
     }
 
@@ -59,6 +67,7 @@ export abstract class KeyDetector extends DetectorBase {
     cancel(): void {
         if (this.held.size === 0) return;
         this.held.clear();
+        this.releaseClaims();
         this.changed();
     }
 

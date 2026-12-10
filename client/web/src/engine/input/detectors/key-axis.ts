@@ -12,7 +12,7 @@ class KeyAxis1dDetector extends KeyDetector {
     private last = 0;
 
     constructor(private readonly mapping: KeyAxis1dKeys) {
-        super([mapping.negative, mapping.positive]);
+        super([mapping.negative, mapping.positive], 'value');
     }
 
     protected changed(): void {
@@ -27,7 +27,7 @@ class KeyAxis2dDetector extends KeyDetector {
     private last: Point = { x: 0, y: 0 };
 
     constructor(private readonly mapping: KeyAxis2dKeys) {
-        super([mapping.up, mapping.down, mapping.left, mapping.right]);
+        super([mapping.up, mapping.down, mapping.left, mapping.right], 'value');
     }
 
     protected changed(): void {

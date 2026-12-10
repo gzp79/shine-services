@@ -7,7 +7,7 @@ class KeyHoldDetector extends KeyDetector {
     private last = false;
 
     constructor(private readonly key: string) {
-        super([key]);
+        super([key], 'hold');
     }
 
     protected changed(): void {
