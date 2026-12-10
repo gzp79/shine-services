@@ -1,7 +1,6 @@
 import { Claim } from './claim';
 
-// Normalized browser events a detector can react to. RawInput installs one listener per event type that
-// at least one detector implements, and calls the matching method.
+// Normalized browser events a detector can react to.
 export interface RawHandlers {
     pointerdown?(ev: PointerEvent): void;
     pointermove?(ev: PointerEvent): void;
@@ -63,11 +62,8 @@ export type OutputMeta<T = unknown> = {
     rest?: T;
 };
 
-// The metadata of every output of a detector.
 export type OutputMetas<O extends OutputTypes> = { readonly [K in keyof O]: OutputMeta<O[K]> };
 
-// Static description of a detector. The definition object is its identity: the system creates one
-// instance per definition. `O` lists its outputs, so a source can only name an output that exists.
 export type DetectorDefinition<O extends OutputTypes = OutputTypes, D extends Detector = Detector> = {
     readonly id: string;
     // The physical source it listens on, such as `pointer:0`. Two definitions must not share one.
@@ -111,8 +107,8 @@ export abstract class DetectorBase implements Detector {
     abstract state(): string;
 
     dispose(): void {
-        this.cancel();
         this.listeners.clear();
+        this.cancel();
     }
 
     protected emit(output: string, value?: unknown): void {

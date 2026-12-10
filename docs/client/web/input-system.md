@@ -248,8 +248,8 @@ The catalog is small and explicit; apps import `input` and never write ids. Each
 | `pointer.*` `.drag.move`, `.longDrag.move` | `DragStep` (start, prev, cur) | same |
 | `touch.finger.*` | same shape as a pointer button | `TouchGesture` |
 | `touch.pinch.start / move / end` | `PinchStep` | `Pinch` |
-| `stroke.capture` | `boolean` (capture mode on or off) | `Stroke(source, toggle key)` |
-| `stroke.move`, `stroke.end` | `Float32Array`, interleaved `x, y` in -1 to 1 of the container, y up | same |
+| `pointer.stroke.capture`, `touch.stroke.capture` | `boolean` (capture mode on or off) | `Stroke(source, toggle key)` |
+| `pointer.stroke.draw.move / .end`, `touch.stroke.draw.move / .end` | `Float32Array`, interleaved `x, y` in -1 to 1 of the container, y up | same |
 | `wheel.delta` / `wheel.scroll` | `number` in pixels / `{ delta, at }` | `Wheel` |
 | `hover.at` / `.leave` | `Point` relative to the container / `void` | `Hover` |
 | `keys.axis2d(keys)` / `keys.axis1d(keys)` | `Point` (at most unit length) / `number` in -1 to 1 | `KeyAxis` |
@@ -275,19 +275,20 @@ The catalog is small and explicit; apps import `input` and never write ids. Each
 | Continuous and discrete | outcomes call the action immediately; the game accumulates and resets its own deltas; held sources call on change only |
 | Lost input | blur, `pointercancel` and `lostpointercapture` cancel gestures and release keys |
 | Default prevention | context menu is suppressed only while a right-button detector exists; `touch-action: none` only while a touch detector exists |
-| Dev assertions | in development builds, two active members of one group, or an `end` without a `start`, throw |
+| Build checks | `build` fails for no schema, a repeated schema name, an unknown initial schema, two definitions with one id or one physical source, a mapped output or a group claim the detector does not have; nothing stays attached when it fails |
+| Dispose | detectors let go silently: no action is called while the system is torn down |
 
 ## File map
 
 | File | Role |
 |---|---|
-| `client/web/src/engine/input/index.ts` | Barrel for the input module. |
+| `client/web/src/engine/input/index.ts` | Public barrel; it hides the claim internals. |
 | `client/web/src/engine/input/types.ts` | `Point` (`Vec2`), `PointPair`, `PinchStep`. |
 | `client/web/src/engine/input/source.ts` | `Signal<T>`, `signal()`, `InputSource`, `source()`, the claim behind them. |
 | `client/web/src/engine/input/catalog.ts` | The `input` source catalog and the shared detector definitions behind it. |
 | `client/web/src/engine/input/schema.ts` | `schema(name)` builder: typed `map`, `exclusiveGroup`, build-time validation. |
 | `client/web/src/engine/input/claim.ts` | `Claim` and the exclusive group runtime (first activation wins). |
-| `client/web/src/engine/input/input-system.ts` | `inputSystem(state)` builder and the `InputSystem` runtime: `use`, `update`, `dispose`, switching. |
+| `client/web/src/engine/input/input-system.ts` | `inputSystem(state)` builder and the `InputSystem` runtime: `use`, `update`, `states`, `dispose`, switching and auto-switching (`autoSwitch`, `onSwitch`, `initial` options). |
 | `client/web/src/engine/input/raw-input.ts` | Central browser subscriptions, pointer capture, blur and cancel handling. |
 | `client/web/src/engine/input/detectors/detector.ts` | Detector contract: feed event, `isActive`, `cancel`, `dispose`, `state`. |
 | `client/web/src/engine/input/detectors/constants.ts` | Defaults of the detectors: press hold time and move threshold, wheel units, stroke length, gamepad dead zone. |
