@@ -3,7 +3,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { RawInput } from '../raw-input';
 import { pointer, record, touch } from '../test-dom';
 import { DetectorConst } from './constants';
-import type { PressOutputs } from './press-outputs';
+import type { PressOutputs } from './press-recognizer';
 import { touchGesture } from './touch-gesture';
 
 const outputs = [

@@ -4,7 +4,7 @@ export class Claim {
     private readonly groups = new Set<ExclusiveGroup>();
     private _held = false;
 
-    constructor(readonly name = '') { }
+    constructor(readonly name = '') {}
 
     get held(): boolean {
         return this._held;
@@ -45,7 +45,7 @@ export class Claim {
     }
 }
 
-// Mutually exclusive claims. 
+// Mutually exclusive claims.
 export class ExclusiveGroup {
     holder: Claim | null = null;
     // Exclusion group takes effect only while attached.
@@ -54,7 +54,7 @@ export class ExclusiveGroup {
     constructor(
         readonly name: string,
         readonly claims: readonly Claim[]
-    ) { }
+    ) {}
 
     attach(): void {
         if (this.attached) return;

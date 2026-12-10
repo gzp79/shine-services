@@ -27,7 +27,7 @@ export class RawInput implements DetectorHost {
     private readonly captures = new Map<number, number>();
     private savedTouchAction: string | null = null;
 
-    constructor(readonly container: HTMLElement) { }
+    constructor(readonly container: HTMLElement) {}
 
     // Installs the listeners the detectors need.
     attach(detectors: readonly Detector[]): void {

@@ -1,7 +1,6 @@
 import { DetectorBase, type DetectorDefinition, type DetectorHost, detectorDefinition } from '../detector';
 import type { Point } from '../types';
-import { type PressOutputs, pressOutputs } from './press-outputs';
-import { type PressOptions, PressRecognizer } from './press-recognizer';
+import { type PressOptions, type PressOutputs, PressRecognizer, pressOutputs } from './press-recognizer';
 
 export type PointerButton = 'left' | 'middle' | 'right';
 

@@ -6,7 +6,7 @@ import { RawInput } from '../raw-input';
 import { pointer, record, touch } from '../test-dom';
 import { DetectorConst } from './constants';
 import { pointerGesture } from './pointer-gesture';
-import type { PressOutputs } from './press-outputs';
+import type { PressOutputs } from './press-recognizer';
 import type { PressOptions } from './press-recognizer';
 
 const outputs = [

@@ -21,7 +21,6 @@ flowchart TD
 
     Browser["Browser events<br/>pointer, wheel, key, blur"]:::indigo
     Pad["Gamepad API<br/>polled in update"]:::indigo
-    Widget["On-screen stick widget"]:::indigo
 
     Builder["InputSystemBuilder<br/>collect, dedupe, build once"]:::blue
     System["InputSystem<br/>owns everything below"]:::blue
@@ -32,7 +31,7 @@ flowchart TD
         PN["Pinch"]:::teal
         KS["KeyAxis / KeyHold"]:::teal
         WH["Wheel, Hover, Stroke"]:::teal
-        GP["Gamepad, VirtualStick"]:::teal
+        GP["Gamepad"]:::teal
     end
 
     Sources["Typed signals<br/>grouped as input sources"]:::violet
@@ -187,7 +186,6 @@ sequenceDiagram
     participant Loop as Game loop
     participant Sys as InputSystem
     participant GP as Gamepad
-    participant VS as VirtualStick
     participant M as Schema mapping
     participant A as Game action
 
@@ -195,8 +193,6 @@ sequenceDiagram
     Sys->>GP: poll, apply dead zone
     GP->>M: leftStick(v) when changed
     M->>A: move(v)
-    Note over VS: the widget pushes set(v) itself, outside update
-    VS->>M: virtualStick(v) when changed
     Loop->>A: read and reset accumulated deltas
 ```
 
@@ -252,14 +248,14 @@ The catalog is small and explicit; apps import `input` and never write ids. Each
 | `pointer.*` `.drag.move`, `.longDrag.move` | `DragStep` (start, prev, cur) | same |
 | `touch.finger.*` | same shape as a pointer button | `TouchGesture` |
 | `touch.pinch.start / move / end` | `PinchStep` | `Pinch` |
-| `touch.stroke`, `pointer.stroke` | `Point[]` | `Stroke(source, toggle key)` |
-| `wheel.delta` / `wheel.scroll` | `number` / `{ delta, at }` | `Wheel` |
-| `pointer.hover.at` / `.leave` | `Point` / `void` | `Hover` |
+| `stroke.capture` | `boolean` (capture mode on or off) | `Stroke(source, toggle key)` |
+| `stroke.move`, `stroke.end` | `Float32Array`, interleaved `x, y` in -1 to 1 of the container, y up | same |
+| `wheel.delta` / `wheel.scroll` | `number` in pixels / `{ delta, at }` | `Wheel` |
+| `hover.at` / `.leave` | `Point` relative to the container / `void` | `Hover` |
 | `keys.axis2d(keys)` / `keys.axis1d(keys)` | `Point` (at most unit length) / `number` in -1 to 1 | `KeyAxis` |
 | `keys.hold(key)` | `boolean` | `KeyHold` |
-| `gamepad.leftStick / rightStick` | `Point` | `Gamepad` |
-| `gamepad.buttonA ...` | `boolean` | `Gamepad` |
-| `virtualStick` | `Point`, same shape as a physical stick | `VirtualStick` |
+| `gamepad.leftStick / rightStick` | `Point` (up is positive y, dead zone applied) | `Gamepad` |
+| `gamepad.buttonA / B / X / Y` | `boolean` | `Gamepad` |
 
 ## Key rules
 
@@ -294,19 +290,18 @@ The catalog is small and explicit; apps import `input` and never write ids. Each
 | `client/web/src/engine/input/input-system.ts` | `inputSystem(state)` builder and the `InputSystem` runtime: `use`, `update`, `dispose`, switching. |
 | `client/web/src/engine/input/raw-input.ts` | Central browser subscriptions, pointer capture, blur and cancel handling. |
 | `client/web/src/engine/input/detectors/detector.ts` | Detector contract: feed event, `isActive`, `cancel`, `dispose`, `state`. |
-| `client/web/src/engine/input/detectors/constants.ts` | Default hold time and move threshold of a press. |
-| `client/web/src/engine/input/detectors/press-outputs.ts` | `PressOutputs` and their claims, shared by the mouse and touch press detectors. |
-| `client/web/src/engine/input/detectors/press-recognizer.ts` | Device-free press logic: threshold, hold time, four outcomes, claims. |
+| `client/web/src/engine/input/detectors/constants.ts` | Defaults of the detectors: press hold time and move threshold, wheel units, stroke length, gamepad dead zone. |
+| `client/web/src/engine/input/detectors/press-recognizer.ts` | Device-free press logic (threshold, hold time, four outcomes, claims) and the `PressOutputs` shared by the mouse and touch press detectors. |
 | `client/web/src/engine/input/detectors/pointer-gesture.ts` | Mouse and pen button adapter of the press recognizer. |
 | `client/web/src/engine/input/detectors/touch-gesture.ts` | One-finger adapter of the press recognizer. |
 | `client/web/src/engine/input/detectors/pinch.ts` | Two-finger pinch. |
 | `client/web/src/engine/input/detectors/stroke.ts` | Stroke capture with a toggle key. |
+| `client/web/src/engine/input/detectors/key-input.ts` | Shared base of the key detectors: held keys, typing guard, blur and cancel. |
 | `client/web/src/engine/input/detectors/key-axis.ts` | Keys as a 1D or 2D axis. |
 | `client/web/src/engine/input/detectors/key-hold.ts` | One key as a held button. |
 | `client/web/src/engine/input/detectors/wheel.ts` | Wheel scroll with pointer position. |
 | `client/web/src/engine/input/detectors/hover.ts` | Hover position and leave. |
 | `client/web/src/engine/input/detectors/gamepad.ts` | Polled sticks and buttons with dead zone. |
-| `client/web/src/engine/input/detectors/virtual-stick.ts` | Stick fed by an on-screen widget, same `Point` shape as a physical stick. |
 | `client/web/src/engine/input/pinch-delta.ts` | `pinchDelta` helper for apps that turn a pinch into pan, zoom and rotation. |
 | `client/web/src/engine/input/test-dom.ts` | Test helpers: event dispatchers, `spy`. |
 | `client/web/src/game/input-state.ts` | The game's state with its action properties. |
@@ -356,7 +351,7 @@ A `Claim` can be a member of several groups; `tryClaim()` is granted when the cl
 | 11 | `use` releases held sources with `rest`, cancels gestures, drops pending values, keeps detectors and listeners | state |
 | 12 | `autoSwitch` only while the active schema is idle; shared detector never switches | state |
 | 13 | Key held through a switch needs a new press; nothing replayed | state |
-| 14 | Gamepad dead zone and normalization; virtual stick emits the same shape | callback |
+| 14 | Gamepad dead zone and normalization; a held stick stays silent after a cancel until it is neutral | callback |
 | 15 | Game schemas: tap and drag move the cursor, right drag rotates, chord tap during right drag fires, second drag denied | callback |
 
 </details>

@@ -1,7 +1,6 @@
 import { DetectorBase, type DetectorDefinition, type DetectorHost, detectorDefinition } from '../detector';
 import type { Point } from '../types';
-import { type PressOutputs, pressOutputs } from './press-outputs';
-import { type PressOptions, PressRecognizer } from './press-recognizer';
+import { type PressOptions, type PressOutputs, PressRecognizer, pressOutputs } from './press-recognizer';
 
 // The press of one finger. A press begins only for the sole finger on the screen: a second finger voids a
 // press that has not claimed yet, and a claimed drag keeps going. Fingers that arrive while another is down

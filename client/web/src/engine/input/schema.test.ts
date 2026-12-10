@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { type DetectorBase, type DetectorDefinition, detectorDefinition } from './detector';
-import { type PressOutputs, pressOutputs } from './detectors/press-outputs';
+import { type PressOutputs, pressOutputs } from './detectors/press-recognizer';
 import { schema } from './schema';
 import { type Signal, claimOf, signal, source } from './source';
 import type { Point } from './types';
@@ -41,7 +41,7 @@ class State {
         zoom: (d: number) => {
             this.zoom += d;
         },
-        click: () => { }
+        click: () => {}
     };
 }
 
