@@ -1,319 +1,360 @@
 # Input System
 
-*Maps raw device input to locomotion state and gesture events for the avatar/camera systems.*
+*Typed input sources wired to game-owned actions through declarative schemas; one set of browser listeners and one detector per physical source.*
 
 ## Problem
 
-The input system maps raw device events (pointer, keyboard, touch, wheel) to callbacks consumed by avatar/camera systems. A layered architecture separates concerns: raw inputs detect gestures, schemas compose raw inputs and apply conflict resolution, InputManager grants the callback slot to the active schema, and external systems implement InputHandler to receive input events. This structure makes gesture detection, conflict rules, and schema switching independently testable.
+Games and experiments need the same physical inputs (mouse, touch, keys, wheel, gamepad, on-screen stick) to mean different things per mode: desktop or controller, running or climbing. The engine separates browser events, detection of gestures, the mapping from inputs to actions, and the game's own state, so that a mapping that does not type-check does not compile, a gesture can never emit contradicting outcomes, and switching modes never leaves an action stuck. Runtime state belongs to one `InputSystem`; nothing is global.
 
 ## Architecture
 
-Raw detectors feed schemas, the manager picks the one schema that talks to the handler, and only that schema's callbacks reach it.
+The app declares schemas against its own state type; the builder collects every signal the schemas use, creates each detector once, and installs one listener per browser event type. The runtime routes detector outputs through the active schema's mappings into the game's actions.
 
 ```mermaid
 flowchart TD
     classDef indigo fill:#6366f122,stroke:#6366f1
     classDef teal fill:#14b8a622,stroke:#14b8a6
     classDef blue fill:#0ea5e922,stroke:#0ea5e9
+    classDef green fill:#22c55e22,stroke:#22c55e
+    classDef orange fill:#fb923c22,stroke:#fb923c
     classDef violet fill:#a855f722,stroke:#a855f7
 
-    subgraph Raw["Raw input detectors"]
-        direction LR
-        RP["RawPointer<br/>tap, drag, long-drag (per button)"]:::indigo
-        RK2["RawKeyAxis2D<br/>WASD, normalized"]:::indigo
-        RK1["RawKeyAxis1D<br/>Q/E, R/F"]:::indigo
-        RW["RawWheel<br/>zoom delta"]:::indigo
-        RT["RawPointerTracker<br/>pointer position<br/>muted while long-drag active"]:::indigo
-        RST["RawSingleTouch<br/>tap, drag, long-drag"]:::indigo
-        RTF["RawTwoFingerGesture<br/>pinch (2 finger positions)"]:::indigo
-        RKD["RawKeyDown<br/>single key-press, no repeat"]:::indigo
+    Browser["Browser events<br/>pointer, wheel, key, blur"]:::indigo
+    Pad["Gamepad API<br/>polled in update"]:::indigo
+    Widget["On-screen stick widget"]:::indigo
+
+    Builder["InputSystemBuilder<br/>collect, dedupe, build once"]:::blue
+    System["InputSystem<br/>owns everything below"]:::blue
+    RawIn["RawInput<br/>one listener per event type"]:::teal
+
+    subgraph Detectors["Detectors: one instance per definition"]
+        PG["PointerGesture<br/>tap, longTap, drag, longDrag"]:::teal
+        PN["Pinch"]:::teal
+        KS["KeyAxis / KeyHold"]:::teal
+        WH["Wheel, Hover, Stroke"]:::teal
+        GP["Gamepad, VirtualStick"]:::teal
     end
 
-    subgraph Schemas["Input schemas"]
-        direction LR
-        Desktop["DesktopSchema"]:::teal
-        Touch["TouchSchema"]:::teal
-        Gesture["GestureSchema<br/>records stroke as NDC points, max 1000<br/>fires onGesture on stroke end"]:::teal
-        Debug["DebugSchema<br/>holds the slot, emits no callbacks"]:::teal
-    end
+    Sources["Typed signals<br/>grouped as input sources"]:::violet
+    Group["Exclusive groups<br/>first activation wins"]:::orange
+    Schema["Active schema<br/>signal to action mappings"]:::teal
+    Game["GameState actions<br/>(value: T) to void"]:::green
 
-    Manager["<b>InputManager</b><br/>registers the 4 schemas<br/>grants the handler slot to the active one"]:::blue
-    Handler["<b>InputHandler</b> (external)<br/>implemented by avatar / camera systems"]:::violet
-
-    RP -- "L tap/drag → onMoveTo<br/>L long-drag → onInteract*<br/>R drag → onRotateBy" --> Desktop
-    RK2 -- "onMoveRate" --> Desktop
-    RK1 -- "Q/E → onRotateRate<br/>R/F → onZoomRate" --> Desktop
-    RW -- "onZoomBy" --> Desktop
-    RT -- "onPointerAt / onPointerLeave" --> Desktop
-    RST -- "tap/drag → onMoveTo<br/>long-drag → onInteract*" --> Touch
-    RTF -- "onPinch*" --> Touch
-    RKD -- "Space toggles capture" --> Gesture
-    RKD -- "Tab toggles active/idle" --> Debug
-
-    Schemas -- "onActivated" --> Manager
-    Manager -. "assigns handler to winner<br/>(cancel() on the previous schema)" .-> Schemas
-    Schemas -- "InputSchema callbacks<br/>(active schema only)" --> Handler
+    Builder -. "creates once" .-> System
+    System -. "owns" .-> RawIn
+    System -. "owns" .-> Detectors
+    Browser --> RawIn
+    RawIn -- "normalized events" --> PG
+    RawIn --> PN
+    RawIn --> KS
+    RawIn --> WH
+    Pad --> GP
+    Widget --> GP
+    Detectors -- "outcomes" --> Sources
+    Sources --> Schema
+    Group -. "arbitrates" .-> Schema
+    Schema -- "calls, while active" --> Game
 ```
 
-InputManager does not proxy callbacks: it assigns `schema.handler` directly (dotted), and the active schema then calls the handler itself (solid).
+Detectors never see actions and schemas never see the DOM. Schemas that are not active still have their detectors fed, but their mappings are dropped.
 
-### InputHandler callbacks
+### Build
 
-| Group | Callbacks |
-|---|---|
-| Pointer tracking | `onPointerAt(pos)`, `onPointerLeave()` |
-| Delta | `onMoveTo`, `onRotateBy`, `onZoomBy` |
-| Rate | `onMoveRate`, `onRotateRate`, `onZoomRate` |
-| Gesture | `onPinchStart` / `onPinch` / `onPinchEnd`, `onInteractStart` / `onInteract` / `onInteractEnd`, `onGesture` |
-| Schema change | `onSchemaChanged` |
-
-### Schema switching
-
-`DesktopSchema` is pre-activated at construction (handler assigned directly, no `onSchemaChanged`). When any schema fires `onActivated`, the manager decides whether to hand over the slot:
+`build(container)` runs once. Several schemas that mention outputs of the same detector end up with a single detector and a single set of listeners.
 
 ```mermaid
-flowchart LR
-    classDef green fill:#22c55e22,stroke:#22c55e
-    classDef red fill:#ef444422,stroke:#ef4444
+sequenceDiagram
+    participant App
+    participant B as InputSystemBuilder
+    participant S as Schemas
+    participant Sys as InputSystem
+    participant R as RawInput
+    participant D as Detectors
 
-    A["schema fires onActivated"] --> B{"active schema isIdle?"}
-    B -- yes --> C["previous schema loses handler → cancel()<br/>new schema gains handler<br/>onSchemaChanged emitted"]:::green
-    B -- "no (mid-gesture lock)" --> D["onActivated ignored"]:::red
+    App->>B: inputSystem(state).schema(a).schema(b)
+    App->>B: build(container)
+    B->>S: validate each schema against its own mappings and groups
+    B->>B: collect signals of all schemas, dedupe detector definitions by identity
+    B->>B: reject two detectors on one physical source
+    B->>Sys: create runtime
+    Sys->>D: create one detector per definition
+    Sys->>R: subscribe once per event type the detectors need
+    R->>D: route normalized events
+    Sys->>Sys: activate the first schema
+    Sys-->>App: InputSystem
 ```
 
-## DesktopSchema — conflict rules
+### One pointer interaction
 
-Only the input that does the *same thing* as the currently active one is blocked; everything else stays live. First to start wins: the loser's raw input is disabled until the winner ends.
+A press ends as exactly one outcome, decided by time and movement. Drag-type outcomes ask their exclusive group before they start; taps never do.
 
-```mermaid
-flowchart LR
-    classDef raw fill:#6366f122,stroke:#6366f1
-
-    WASD["RawKeyAxis2D<br/>WASD move"]:::raw <-- "mutually exclusive" --> LP["RawPointer L<br/>pan (tap/drag)"]:::raw
-    QE["RawKeyAxis1D<br/>Q/E rotate"]:::raw <-- "mutually exclusive" --> RP["RawPointer R<br/>rotate"]:::raw
-    RF["RawKeyAxis1D<br/>R/F zoom"]:::raw <-- "mutually exclusive" --> WH["RawWheel<br/>zoom"]:::raw
-    LD["RawPointer L<br/>long-drag"]:::raw -. "mutes while active" .-> PT["RawPointerTracker<br/>position"]:::raw
-```
-
-Everything not connected above never blocks anything else (in particular a long-press is not blocked by WASD). The full matrix:
-
-| Active → <br> Blocked ↓ | Q/E rotate<br>`RawKeyAxis1D` | R/F zoom<br>`RawKeyAxis1D` | WASD move<br>`RawKeyAxis2D` | L pan<br>`RawPointer` | L long-drag<br>`RawPointer` | R rotate<br>`RawPointer` | Wheel zoom<br>`RawWheel` |
-|---|---|---|---|---|---|---|---|
-| **RawKeyAxis1D** Q/E rotate | — | ✅ allowed | ✅ allowed | ✅ allowed | ✅ allowed | ⛔ blocked | ✅ allowed |
-| **RawKeyAxis1D** R/F zoom | ✅ allowed | — | ✅ allowed | ✅ allowed | ✅ allowed | ✅ allowed | ⛔ blocked |
-| **RawKeyAxis2D** WASD move | ✅ allowed | ✅ allowed | — | ⛔ blocked | ✅ allowed | ✅ allowed | ✅ allowed |
-| **RawPointer L** pan | ✅ allowed | ✅ allowed | ⛔ blocked | — | — | ✅ allowed | ✅ allowed |
-| **RawPointer L** long-drag | ✅ allowed | ✅ allowed | ✅ allowed | — | — | ✅ allowed | ✅ allowed |
-| **RawPointer R** rotate | ⛔ blocked | ✅ allowed | ✅ allowed | ✅ allowed | ✅ allowed | — | ✅ allowed |
-| **RawWheel** zoom | ✅ allowed | ⛔ blocked | ✅ allowed | ✅ allowed | ✅ allowed | ✅ allowed | — |
-| **RawPointerTracker** position | ✅ allowed | ✅ allowed | ✅ allowed | ✅ allowed | 🔇 muted | ✅ allowed | ✅ allowed |
-
-## TouchSchema — conflict rules
-
-`TouchSchema` makes single-finger and two-finger gestures mutually exclusive. First gesture to start wins; the loser stays disabled until all fingers are released (`onAllFingersReleased` re-enables single-touch even when one finger lingers after a pinch).
-
-```mermaid
-stateDiagram-v2
-    direction LR
-    [*] --> Idle
-    Idle --> Single: single-finger tap / drag / long-drag starts<br/>(pinch disabled)
-    Idle --> Pinch: two-finger pinch starts<br/>(single-touch disabled)
-    Single --> Idle: gesture ends<br/>(pinch re-enabled)
-    Pinch --> Idle: all fingers released<br/>(single-touch re-enabled)
-    Pinch --> Pinch: pinch ends, one finger remains<br/>(single-touch stays disabled)
-```
-
-| Active → <br> Blocked ↓ | `RawSingleTouch`<br>tap / drag / long-drag | `RawTwoFingerGesture`<br>pinch |
+| | Released before the hold time | Released after the hold time |
 |---|---|---|
-| **RawSingleTouch** tap / drag / long-drag | — | ⛔ blocked |
-| **RawTwoFingerGesture** pinch | ⛔ blocked | — |
-
-## Suspend gate
-
-An overlay (e.g. a chat dialog) rendered over the running canvas must reclaim keyboard input — otherwise game keys (`w a s d q e r f`, Shift) bubble to `window`, the raw key handlers `preventDefault()`, and typed characters never reach the overlay's `<input>`. The host suspends the game while an overlay is open.
-
-The gate is threaded down the stack. `createScene` returns an optional `setInputEnabled?(enabled)`; hosts call it defensively, so an older bundle without the method still runs (just ungated).
+| **Not moved past the threshold** | `tap` | `longTap` |
+| **Moved past the threshold** | `drag` | `longDrag` |
 
 ```mermaid
-flowchart LR
-    A["createScene"] --> B["Game.setInputEnabled"] --> C["InputManager.enabled<br/>(all schemas, not just the active one)"] --> D["schema.enabled<br/>cancel() + applyEnabled()"] --> E["raw.enabled<br/>keydown early-returns before preventDefault()"]
+sequenceDiagram
+    participant R as RawInput
+    participant P as PointerGesture
+    participant G as Exclusive group
+    participant M as Schema mapping
+    participant A as Game action
+
+    R->>P: pointerdown (button, id), capture pointer
+    alt released in place
+        R->>P: pointerup
+        P->>M: tap(pos), or longTap(pos) after the hold time
+        M->>A: action(pos)
+    else moved past the threshold
+        R->>P: pointermove
+        P->>G: tryClaim
+        alt granted
+            G-->>P: granted
+            P->>M: drag.start(pos)
+            loop each move
+                R->>P: pointermove
+                P->>M: drag.delta(d)
+                M->>A: action(d)
+            end
+            R->>P: pointerup or pointercancel
+            P->>M: drag.end(pos)
+            P->>G: release
+        else denied
+            G-->>P: denied
+            Note over P: press is voided, no drag and no tap on release
+        end
+    end
 ```
 
-Every `InputSchema` exposes an `enabled` setter. Setting it `false`:
+### Exclusion
 
-1. calls `cancel()` to gracefully terminate in-progress actions (held WASD axis, in-progress drag) — no stuck camera movement or `pointerId`;
-2. fans `enabled=false` out to every raw input it owns via `applyEnabled()`. Each raw input's `keydown` early-returns **before** `preventDefault()`, so keystrokes reach the overlay again.
+Members of an `exclusiveGroup` never run together. The group is declared apart from the mappings, so declaration order never matters. Input sources outside the group are independent.
 
-`InputManager.enabled` fans out to *all* schemas (not just the active one) so touch/gesture stop too. The setter is idempotent; default is enabled.
+```mermaid
+sequenceDiagram
+    participant R as Right drag
+    participant G as Group pointerControl
+    participant W as Wheel
+    participant M as Middle tap
+    participant A as Game actions
 
-**keyup is never gated.** A key held before suspend must still clear its state on release — suspend-time cleanup is `cancel()`'s job; the raw `enabled=false` only short-circuits `keydown`. `RawKeyDown` (schema mode toggles: Tab, Space) also carries an `enabled` flag so mode toggles are gated.
+    R->>G: tryClaim
+    G-->>R: granted (first activation)
+    R->>A: cameraRotate(d)
+    W->>G: tryClaim
+    G-->>W: denied, output dropped
+    M->>A: interact (not in the group, always runs)
+    R->>G: drag end, release
+    W->>G: tryClaim
+    G-->>W: granted
+```
+
+When two members are decided by the same event, the one listed first in the `exclusiveGroup` array wins.
+
+### Switching schemas
+
+`use(name)` switches explicitly. With `autoSwitch` on, a detector's first use at the start of an interaction switches to the first other schema that maps it, but only while the active schema is idle.
+
+```mermaid
+sequenceDiagram
+    participant App
+    participant Sys as InputSystem
+    participant Old as Old schema
+    participant D as Detectors
+    participant A as Game actions
+    participant New as New schema
+
+    alt explicit
+        App->>Sys: use("controller")
+    else autoSwitch
+        D->>Sys: interaction starts on a detector the active schema does not map
+        Sys->>Sys: active schema idle? else ignore
+    end
+    Sys->>D: cancel in-progress gestures
+    Sys->>A: release held signals with their rest value
+    Sys->>Old: deactivate, drop pending state
+    Sys->>New: activate
+    Sys-->>App: onSchemaChanged(name)
+```
+
+### Frame update
+
+Actions are called when the outcome happens; nothing is queued, so no event is lost and no stale delta can leak into the next schema. Only polled devices wait for `update`.
+
+```mermaid
+sequenceDiagram
+    participant Loop as Game loop
+    participant Sys as InputSystem
+    participant GP as Gamepad
+    participant VS as VirtualStick
+    participant M as Schema mapping
+    participant A as Game action
+
+    Loop->>Sys: update(dt)
+    Sys->>GP: poll, apply dead zone
+    GP->>M: leftStick(v) when changed
+    M->>A: move(v)
+    Note over VS: the widget pushes set(v) itself, outside update
+    VS->>M: virtualStick(v) when changed
+    Loop->>A: read and reset accumulated deltas
+```
+
+## Typed contract
+
+A detector definition lists its outputs and the type each emits; a **signal** names one of them, so a misspelled output or a wrong value type does not compile. An **input source** groups the signals that run under one claim and is what a schema excludes. A mapping's target is a selector over the app state, so the compiler compares the signal type with the action's parameter.
+
+```ts
+type DetectorDefinition<O> = {
+    id: string;
+    physical: string; // the physical source it listens on; two definitions must not share one
+    // per output: the claim it runs under (default: the output name) and the rest value of a held output
+    outputs: { [K in keyof O]: { claim?: string; rest?: O[K] } };
+    create(host: DetectorHost): Detector;
+};
+function detectorDefinition<O>(id: string, physical: string, outputs: ..., create: ...): DetectorDefinition<O>;
+
+// One typed output of a detector; a schema maps it to an action
+type Signal<T> = {
+    id: string;           // detector id + output
+    detector: DetectorDefinition;
+    output: string;       // the detector output it reads
+    rest?: T;             // value reported when a held signal is released
+};
+function signal<O, K extends keyof O>(detector: DetectorDefinition<O>, output: K): Signal<O[K]>;
+
+// What an app excludes: signals that run under one claim, such as the start, delta and end of a drag.
+// `input.left.drag` is an input source of three signals; `input.left.tap` is a signal that is one itself.
+// The claim is not a property; the engine reads it with claimOf().
+type InputSource<S> = S & { kind: 'source' };
+function source<S extends Record<string, Signal<unknown>>>(signals: S): InputSource<S>;
+function source<T>(single: Signal<T>): InputSource<Signal<T>>;
+
+interface SchemaBuilder<S> {
+    map<T>(sig: Signal<T>, target: (state: S) => (value: T) => void): this;
+    map<T, U>(sig: Signal<T>, target: (state: S) => (value: U) => void, transform: (v: T) => U): this;
+    exclusiveGroup(name: string, members: InputSource[]): this; // input.left.drag, never input.left.drag.start
+    build(): SchemaDefinition<S>;
+}
+```
+
+`Point` is the engine's `Vec2`. Actions are declared as arrow properties (not methods) so parameter types are checked strictly and `this` stays bound.
+
+### Source catalog
+
+The catalog is small and explicit; apps import `input` and never write ids. Each row is an input source or a signal of one; for example `input.pointer.left.drag` is an input source whose signals are `start`, `delta` and `end`.
+
+| Source / signal | Value | Detector |
+|---|---|---|
+| `pointer.left / right / middle` `.tap`, `.longTap` | `Point` | `PointerGesture(button)` |
+| `pointer.*` `.drag.start`, `.drag.end`, `.longDrag.start`, `.longDrag.end` | `Point` | same |
+| `pointer.*` `.drag.delta`, `.longDrag.delta` | `Point` (cur minus prev) | same |
+| `touch.finger.*` | same shape as a pointer button | `TouchGesture` |
+| `touch.pinch.start / move / end` | `PinchStep` | `Pinch` |
+| `touch.stroke`, `pointer.stroke` | `Point[]` | `Stroke(source, toggle key)` |
+| `wheel.delta` / `wheel.scroll` | `number` / `{ delta, at }` | `Wheel` |
+| `pointer.hover.at` / `.leave` | `Point` / `void` | `Hover` |
+| `keys.axis2d(keys)` / `keys.axis1d(keys)` | `Point` (at most unit length) / `number` in -1 to 1 | `KeyAxis` |
+| `keys.hold(key)` | `boolean` | `KeyHold` |
+| `gamepad.leftStick / rightStick` | `Point` | `Gamepad` |
+| `gamepad.buttonA ...` | `boolean` | `Gamepad` |
+| `virtualStick` | `Point`, same shape as a physical stick | `VirtualStick` |
+
+## Key rules
+
+| Concern | Rule |
+|---|---|
+| Type safety | `map` fails to compile when the action parameter does not accept the signal value; a `transform` is the only way across types |
+| Ownership | static definitions (signals, input sources, schemas) are shared; detectors, listeners, held and active state live in one `InputSystem` |
+| Detector identity | deduplicated by definition object; two definitions that listen on the same physical source (same device and button) fail `build` |
+| Listeners | one per browser event type, installed by `RawInput`; detectors never add their own |
+| Gesture outcomes | one outcome per press; a drag never yields a tap, a long press never yields a tap, an `end` only follows a started gesture |
+| Exclusive group | members are input sources (`input.left.drag`, `input.left.tap`); a signal such as `input.left.drag.start` is not one and does not compile; at least two, each with a mapped signal in that schema, no duplicates; sources of one press already exclude each other, so grouping them has no effect |
+| Conflict policy | first activation holds the group until it ends; a simultaneous decision goes to the member listed first; a denied press is voided |
+| Mappings | a signal maps to one action per schema; an action may have many signals |
+| Schema names | unique per system; the initial schema must be registered |
+| Schema switch | in-progress gestures are cancelled, held sources get their `rest` value, pending values are dropped; detectors and listeners are not recreated |
+| Physical state across a switch | not carried over: a key held through a switch must be pressed again, and nothing is replayed to the new schema |
+| Continuous and discrete | outcomes call the action immediately; the game accumulates and resets its own deltas; held sources call on change only |
+| Lost input | blur, `pointercancel` and `lostpointercapture` cancel gestures and release keys |
+| Default prevention | context menu is suppressed only while a right-button detector exists; `touch-action: none` only while a touch detector exists |
+| Dev assertions | in development builds, two active members of one group, or an `end` without a `start`, throw |
 
 ## File map
 
 | File | Role |
 |---|---|
-| `client/web/src/engine/input/raw/raw-pointer.ts` | Pointer gesture detector (tap, drag, long-drag) for single button. |
-| `client/web/src/engine/input/raw/raw-pointer-tracker.ts` | Continuous pointer position tracker (pointermove / mouseleave); disabled while long-drag is active. |
-| `client/web/src/engine/input/raw/raw-key-axis-2d.ts` | 2D keyboard axis (WASD) with normalized output. |
-| `client/web/src/engine/input/raw/raw-key-axis-1d.ts` | 1D keyboard axis (Q/E, R/F). |
-| `client/web/src/engine/input/raw/raw-key-down.ts` | Single key-press detector (no repeat); used for schema mode toggles. |
-| `client/web/src/engine/input/raw/raw-wheel.ts` | Wheel zoom detector. |
-| `client/web/src/engine/input/raw/raw-single-touch.ts` | Single-finger touch gesture detector (tap, drag, long-drag). |
-| `client/web/src/engine/input/raw/raw-two-finger-gesture.ts` | Two-finger touch gesture detector (pinch with positions). |
-| `client/web/src/engine/input/schemas/input-schema.ts` | InputSchema base class: handler injection, isActive/isIdle contract, activate helper. |
-| `client/web/src/engine/input/schemas/debug-schema.ts` | Debug schema toggled by Tab; holds the input slot without emitting callbacks. |
-| `client/web/src/engine/input/schemas/desktop-schema.ts` | Desktop input schema; composes raw inputs, applies WASD/Q/E/R/F conflict rules. |
-| `client/web/src/engine/input/schemas/touch-schema.ts` | Touch input schema; composes single/two-finger raw inputs, applies conflict rules. |
-| `client/web/src/engine/input/schemas/gesture-schema.ts` | Stroke-capture schema toggled by Space; records pointer/touch path as NDC points and fires onGesture. |
-| `client/web/src/engine/input/input-handler.ts` | InputHandler interface: callback definitions for external implementations. |
-| `client/web/src/engine/input/input-state.ts` | InputHandler implementation; accumulates per-frame pending events and exposes `pointerPos` for polling consumers. |
-| `client/web/src/engine/input/input-manager.ts` | Manages schemas, tracks active schema, transfers handler reference on schema switch. |
+| `client/web/src/engine/input/index.ts` | Barrel for the input module. |
+| `client/web/src/engine/input/types.ts` | `Point` (`Vec2`), `PointPair`, `PinchStep`. |
+| `client/web/src/engine/input/source.ts` | `Signal<T>`, `signal()`, `InputSource`, `source()`, the claim behind them. |
+| `client/web/src/engine/input/catalog.ts` | The `input` source catalog and the shared detector definitions behind it. |
+| `client/web/src/engine/input/schema.ts` | `schema(name)` builder: typed `map`, `exclusiveGroup`, build-time validation. |
+| `client/web/src/engine/input/claim.ts` | `Claim` and the exclusive group runtime (first activation wins). |
+| `client/web/src/engine/input/input-system.ts` | `inputSystem(state)` builder and the `InputSystem` runtime: `use`, `update`, `dispose`, switching. |
+| `client/web/src/engine/input/raw-input.ts` | Central browser subscriptions, pointer capture, blur and cancel handling. |
+| `client/web/src/engine/input/detectors/detector.ts` | Detector contract: feed event, `isActive`, `cancel`, `dispose`, `state`. |
+| `client/web/src/engine/input/detectors/press-outputs.ts` | `PressOutputs` and their claims, shared by the mouse and touch press detectors. |
+| `client/web/src/engine/input/detectors/press-recognizer.ts` | Device-free press logic: threshold, hold time, four outcomes, claims. |
+| `client/web/src/engine/input/detectors/pointer-gesture.ts` | Mouse and pen button adapter of the press recognizer. |
+| `client/web/src/engine/input/detectors/touch-gesture.ts` | One-finger adapter of the press recognizer. |
+| `client/web/src/engine/input/detectors/pinch.ts` | Two-finger pinch. |
+| `client/web/src/engine/input/detectors/stroke.ts` | Stroke capture with a toggle key. |
+| `client/web/src/engine/input/detectors/key-axis.ts` | Keys as a 1D or 2D axis. |
+| `client/web/src/engine/input/detectors/key-hold.ts` | One key as a held button. |
+| `client/web/src/engine/input/detectors/wheel.ts` | Wheel scroll with pointer position. |
+| `client/web/src/engine/input/detectors/hover.ts` | Hover position and leave. |
+| `client/web/src/engine/input/detectors/gamepad.ts` | Polled sticks and buttons with dead zone. |
+| `client/web/src/engine/input/detectors/virtual-stick.ts` | Stick fed by an on-screen widget, same `Point` shape as a physical stick. |
+| `client/web/src/engine/input/pinch-delta.ts` | `pinchDelta` helper for apps that turn a pinch into pan, zoom and rotation. |
+| `client/web/src/engine/input/test-dom.ts` | Test helpers: event dispatchers, `spy`. |
+| `client/web/src/game/input-state.ts` | The game's state with its action properties. |
+| `client/web/src/game/input-schemas.ts` | The game's schemas. |
+| `client/web/src/experiments/pixel-map/pixel-map-input-state.ts` | The pixel map's state with its action properties. |
+| `client/web/src/experiments/pixel-map/pixel-map-input-schemas.ts` | The pixel map's schemas. |
+| `client/web/src/experiments/input-control/index.ts` | Experiment that logs every source. |
 
-## Testing
+<details data-agent="implementation">
+<summary>Why a selector target instead of global Action descriptors</summary>
 
-Raw inputs are tested for gesture detection only. Schemas are tested for conflict resolution (enable/disable logic). InputManager is tested for schema tracking and callback routing.
+An `Action<T>` descriptor would have to be implemented again per game state, which adds a lookup that carries no information. The selector `(state) => state.actions.cameraRotate` names the real function, and its parameter type is the only type the check needs. Global descriptors would also invite sharing action state between systems.
 
-Kinds: **block** = input disabled/ignored, **allow** = input stays live, **state** = state change, **callback** = handler callback emitted.
-
-<details data-agent="test">
-<summary>Schema Conflict Rule Tests (DesktopSchema)</summary>
-
-**WASD blocks left pointer drag (but not long-press)**
-
-| # | Case | Kind |
-|--:|---|---|
-| 1 | WASD held → left-drag blocked (callbacks ignored if wasdActive) | block |
-| 2 | Left-drag active → WASD pressed → WASD.enabled = false | block |
-| 3 | Left-drag ends → WASD.enabled = true | state |
-| 4 | WASD held → long-press still works (not blocked) | allow |
-| 5 | WASD held → rightPointer still active (not blocked) | allow |
-| 6 | WASD held → wheel still active (not blocked) | allow |
-
-**Q/E blocks right pointer**
-
-| # | Case | Kind |
-|--:|---|---|
-| 7 | Q/E held → rightPointer.enabled = false | block |
-| 8 | Q/E released → rightPointer.enabled = true | state |
-| 9 | Right-drag active → Q/E pressed → Q/E.enabled = false | block |
-| 10 | Q/E held → leftPointer still active (not blocked) | allow |
-
-**R/F blocks wheel**
-
-| # | Case | Kind |
-|--:|---|---|
-| 11 | R/F held → wheel.enabled = false | block |
-| 12 | R/F released → wheel.enabled = true | state |
-| 13 | Wheel active → R/F pressed → wheel.enabled = false | block |
-
-**Callback emission**
-
-| # | Case | Kind |
-|--:|---|---|
-| 14 | WASD held → onMoveRate called with normalized (x, y, sprint) | callback |
-| 15 | Q/E held → onRotateRate called with value | callback |
-| 16 | R/F held → onZoomRate called with value | callback |
-| 17 | Left-click tap → onMoveTo called with screen position | callback |
-| 18 | Right-drag → onRotateBy called with angleDelta | callback |
-| 19 | Wheel → onZoomBy called with delta | callback |
-| 20 | Long-press → onInteractStart/onInteract/onInteractEnd sequence | callback |
-
-**Rate value correctness**
-
-| # | Case | Kind |
-|--:|---|---|
-| 21 | Diagonal WASD (W+D) → onMoveRate receives normalized unit vector | state |
-| 22 | Q+E both held → onRotateRate receives 0 (cancel out) | state |
-| 23 | R+F both held → onZoomRate receives 0 (cancel out) | state |
-
-</details>
-
-<details data-agent="test">
-<summary>Schema Conflict Rule Tests (TouchSchema)</summary>
-
-**Single-finger blocks two-finger**
-
-| # | Case | Kind |
-|--:|---|---|
-| 24 | Single-finger drag starts → twoFingerGesture.enabled = false | block |
-| 25 | Single-finger drag ends → twoFingerGesture.enabled = true | state |
-| 26 | Single-finger long-drag starts → twoFingerGesture.enabled = false | block |
-| 27 | Single-finger long-drag ends → twoFingerGesture.enabled = true | state |
-
-**Two-finger blocks single-finger**
-
-| # | Case | Kind |
-|--:|---|---|
-| 28 | Two-finger starts → singleTouch.enabled = false | block |
-| 29 | Two-finger ends, 1 finger remains → singleTouch still disabled | block |
-| 30 | All fingers released → singleTouch.enabled = true | state |
-
-**Callback emission**
-
-| # | Case | Kind |
-|--:|---|---|
-| 31 | Single-finger tap → onMoveTo called | callback |
-| 32 | Single-finger drag → onMoveTo called per frame | callback |
-| 33 | Two-finger pinch start → onPinchStart(pos1, pos2) called | callback |
-| 34 | Two-finger pinch move → onPinch(pos1, pos2) called per frame | callback |
-| 35 | Two-finger pinch end → onPinchEnd() called | callback |
-| 36 | Long-press → onInteractStart/onInteract/onInteractEnd sequence | callback |
-
-</details>
-
-<details data-agent="test">
-<summary>InputManager Routing Tests</summary>
-
-**Schema tracking**
-
-| # | Case | Kind |
-|--:|---|---|
-| 37 | First schema activation → onSchemaChanged not called | state |
-| 38 | Switch from desktop → touch → onSchemaChanged('touch') called | callback |
-| 39 | Switch from touch → desktop → onSchemaChanged('desktop') called | callback |
-| 40 | No input → onSchemaChanged not called | state |
-
-**Callback routing**
-
-| # | Case | Kind |
-|--:|---|---|
-| 41 | First event from any schema → immediately routed to handler | callback |
-| 42 | Touch input while desktop is mid-gesture → blocked (not routed) | block |
-| 43 | Touch input after desktop goes idle → routed, onSchemaChanged('touch') emitted | allow |
-| 44 | Active schema still routed after blocked input from other schema | allow |
-
-</details>
-
-<details data-agent="test">
-<summary>Suspend Gate Tests</summary>
-
-**InputManager**
-
-| # | Case | Kind |
-|--:|---|---|
-| 45 | enabled = false cancels the active schema (held WASD → onMoveRate(0,0)) | state |
-| 46 | keydown while disabled → no callback and defaultPrevented stays false | block |
-| 47 | enabled = true restores raw callbacks | allow |
-
-**DesktopSchema**
-
-| # | Case | Kind |
-|--:|---|---|
-| 48 | disabled → w keydown neither emits onMoveRate nor calls preventDefault | block |
-| 49 | keyup for a key held before disabling still clears movement | state |
-| 50 | re-enabling restores normal handling | allow |
+Method-style actions (`cameraRotate(d: Point) {}`) are compared bivariantly by TypeScript and would let a `Vec2` source map to a `number` action; arrow properties are checked strictly. A `// @ts-expect-error` test pins this.
 
 </details>
 
 <details data-agent="implementation">
-<summary>InputSchema active/idle contract and handler injection</summary>
+<summary>Auto-switch and shared detectors</summary>
 
-**isActive** — `schema.handler !== undefined`. The schema owns the callback slot and may call `this.handler?.onXxx()`. Set by InputManager when this schema wins activation.
+Because detectors are shared, "this raw was used" is no longer tied to one schema. A detector reports the start of an interaction to the system; the system looks at the active schema first and only when it does not map that detector looks for another schema that does. A detector mapped by both schemas never switches, so desktop-running and desktop-climbing switch only through `use`. A switch that happens at the start of an interaction delivers that interaction to the new schema.
 
-**isIdle** — abstract per schema. True when no raw input is in progress (no key held, no pointer down, no touch active). InputManager only allows a schema switch when the current active schema's `isIdle` is true.
+</details>
 
-**Handler injection** — InputManager does not proxy callbacks. It assigns `schema.handler` directly. The previous active schema loses its handler reference; the setter calls `cancel()` automatically on the outgoing schema. Schemas call `this.handler?.onXxx()` internally.
+<details data-agent="implementation">
+<summary>Press ordering and claims</summary>
 
-**GestureSchema idle semantics** — `isIdle` reflects the Space toggle state, not per-stroke raw-input activity. Once Space is pressed to enter capture mode, GestureSchema is non-idle and holds the slot until Space is pressed again. Individual strokes within a session do not affect `isIdle`; other schemas cannot take over while capture mode is on.
+A `Claim` can be a member of several groups; `tryClaim()` is granted when the claim already holds or when none of its groups is taken, and then takes all of them or none. A claim in no group is always granted. `Stroke` claims at pointer down, not at the move threshold, so with capture mode on it always beats a press drag that is decided on the first move. A touch press that has not claimed is voided when a second finger appears; one that did claim keeps its drag and the pinch is denied by the same group.
+
+</details>
+
+<details data-agent="test">
+<summary>Coverage map</summary>
+
+| # | Case | Kind |
+|--:|---|---|
+| 1 | Tap emits tap and no drag; drag emits its lifecycle and no tap | callback |
+| 2 | Long press emits longTap and no tap; longDrag emits its lifecycle | callback |
+| 3 | `pointercancel` and blur end a started gesture and release its claim; no `end` without a `start` | state |
+| 4 | Several mappings on one pointer button, across several schemas, create one detector and one listener per event type | state |
+| 5 | Two definitions on one physical source fail `build` | block |
+| 6 | Two `InputSystem` instances share no held, pointer or gesture state | state |
+| 7 | `Point` signal to `number` action does not compile without a transform (`ts-expect-error`); `number` wheel to scalar action compiles | type |
+| 8 | Invalid groups fail at build: unmapped member, duplicate, single member | block |
+| 9 | Group conflict: first activation wins, listed order breaks a simultaneous tie, independent of `map` order | state |
+| 10 | Middle tap fires while an excluded right drag runs | callback |
+| 11 | `use` releases held sources with `rest`, cancels gestures, drops pending values, keeps detectors and listeners | state |
+| 12 | `autoSwitch` only while the active schema is idle; shared detector never switches | state |
+| 13 | Key held through a switch needs a new press; nothing replayed | state |
+| 14 | Gamepad dead zone and normalization; virtual stick emits the same shape | callback |
+| 15 | Game schemas: tap and drag move the cursor, right drag rotates, chord tap during right drag fires, second drag denied | callback |
 
 </details>
