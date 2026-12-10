@@ -79,15 +79,12 @@ export class SchemaBuilder<S> {
         if (!this.name) fail('the name is empty');
 
         const ids = new Map<string, Signal<unknown>>();
-        const mapped = new Set<Signal<unknown>>();
         const claimed = new Set<ClaimRef>();
         for (const { signal } of this.mappings) {
             if (!signal.detector) fail(`signal '${signal.id}' has no detector`);
             const same = ids.get(signal.id);
             if (same && same !== signal) fail(`two different signals share the id '${signal.id}'`);
             ids.set(signal.id, signal);
-            if (mapped.has(signal)) fail(`signal '${signal.id}' is mapped twice`);
-            mapped.add(signal);
             claimed.add(claimOfItem(signal, `signal '${signal.id}'`));
         }
 

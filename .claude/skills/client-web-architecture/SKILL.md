@@ -82,7 +82,7 @@ DOM → RawInput (one listener per event type)
     → InputState actions (game/input-state.ts) — cleared by ClearInputStateSystem
 ```
 
-Apps map `input.*` sources (`engine/input/catalog.ts`) to actions with `schema<State>(name).map(source, (s) => s.actions.x)`. `InputState` fields: `pointerPos`, `moveSpeed`, `rotateSpeed`, `zoomSpeed`, `pendingMoveTo`, `pendingRotateBy`, `pendingZoomBy`, `pendingInteracts[]`.
+Apps map `input.*` sources (`engine/input/catalog.ts`) to actions with `schema<State>(name).map(source, (s) => s.actions.x)`. `InputState` fields: `pointerPos`, `moveSpeed`, `rotateSpeed`, `zoomSpeed`, `pendingMoveTo`, `pendingRotateBy`, `pendingZoomBy`.
 
 ## Experiments (`experiments/`)
 

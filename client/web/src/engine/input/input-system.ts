@@ -18,17 +18,9 @@ export class InputSystemError extends Error {
     }
 }
 
-type MappingRuntime = {
-    readonly rest: unknown;
-    // The last value handed to the action, to tell whether it is still held
-    last: unknown;
-    deliver(value: unknown): void;
-};
-
 type SchemaRuntime = {
     readonly name: string;
     readonly definitions: ReadonlySet<DetectorDefinition>;
-    readonly mappings: readonly MappingRuntime[];
     readonly groups: readonly ExclusiveGroup[];
     readonly pollOrder: readonly Detector[];
 };
@@ -171,25 +163,16 @@ export class InputSystem<S> {
 
     private createRuntime(schema: SchemaDefinition<S>): SchemaRuntime {
         const definitions = new Set<DetectorDefinition>();
-        const mappings: MappingRuntime[] = [];
 
         for (const mapping of schema.mappings) {
             const definition = mapping.signal.detector;
             definitions.add(definition);
             const select = mapping.target as ActionSelector<S, unknown>;
             const transform = mapping.transform as ((value: unknown) => unknown) | undefined;
-            const runtime: MappingRuntime = {
-                rest: mapping.signal.rest,
-                last: undefined,
-                deliver: (value) => {
-                    runtime.last = value;
-                    select(this.state)(transform ? transform(value) : value);
-                }
-            };
-            mappings.push(runtime);
 
             this.detectors.get(definition)!.on(mapping.signal.output, (value) => {
-                if (this.runtimes.get(schema.name) === this.current) runtime.deliver(value);
+                if (this.runtimes.get(schema.name) === this.current)
+                    select(this.state)(transform ? transform(value) : value);
             });
         }
 
@@ -214,7 +197,7 @@ export class InputSystem<S> {
         for (const definition of definitions) if (!order.includes(definition)) order.push(definition);
         const pollOrder = order.map((d) => this.detectors.get(d)!).filter((d) => typeof d.poll === 'function');
 
-        return { name: schema.name, definitions, mappings, groups, pollOrder };
+        return { name: schema.name, definitions, groups, pollOrder };
     }
 
     private runtimeOf(name: string): SchemaRuntime {
@@ -239,13 +222,9 @@ export class InputSystem<S> {
         this.options.onSwitch?.(next.name);
     }
 
-    // Cancels the detectors and lets go of whatever the active schema still holds
+    // Cancels the detectors; the held ones emit their neutral value to the active schema.
     private cancelAll(except: Detector | null): void {
         for (const detector of this.detectors.values()) if (detector !== except) detector.cancel();
-        for (const mapping of this.current.mappings) {
-            if (mapping.rest === undefined || mapping.last === undefined) continue;
-            if (JSON.stringify(mapping.last) !== JSON.stringify(mapping.rest)) mapping.deliver(mapping.rest);
-        }
     }
 
     // A device that the active schema does not use is picked up when the active one is idle

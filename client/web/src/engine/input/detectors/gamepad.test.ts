@@ -61,6 +61,15 @@ describe('Gamepad', () => {
         expect(detector.isActive()).toBe(false);
     });
 
+    it('cancel emits nothing while idle', () => {
+        const { detector, log } = setup();
+        detector.poll!(0.016);
+
+        detector.cancel();
+
+        expect(log).toEqual([]);
+    });
+
     it('cancel rests held outputs and keeps them silent until neutral', () => {
         const { state, detector, log } = setup();
         state.pad!.buttons[1] = true;

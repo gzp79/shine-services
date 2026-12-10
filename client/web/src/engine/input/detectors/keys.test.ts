@@ -100,6 +100,51 @@ describe('key detectors', () => {
         expect(detector.isActive()).toBe(false);
     });
 
+    // A held output goes neutral on cancel, so the actions it drives let go; an idle detector stays silent.
+    describe.each([
+        { name: 'keyHold', define: () => keyHold('a'), press: 'a', neutral: 'hold:false' },
+        {
+            name: 'keyAxis1d',
+            define: () => keyAxis1d({ negative: 'q', positive: 'e' }),
+            press: 'e',
+            neutral: 'value:0'
+        },
+        {
+            name: 'keyAxis2d',
+            define: () => keyAxis2d({ up: 'w', down: 's', left: 'a', right: 'd' }),
+            press: 'w',
+            neutral: 'value:{"x":0,"y":0}'
+        }
+    ])('$name cancel', ({ define, press, neutral }) => {
+        function setup() {
+            const definition = define();
+            const detector = definition.create(raw);
+            raw.attach([detector]);
+            const output = Object.keys(definition.outputs)[0]!;
+            const log: string[] = [];
+            detector.on(output, (v) => log.push(`${output}:${JSON.stringify(v)}`));
+            return { detector, log };
+        }
+
+        it('emits the neutral value while held', () => {
+            const { detector, log } = setup();
+            key(window, 'keydown', press);
+            log.length = 0;
+
+            detector.cancel();
+
+            expect(log).toEqual([neutral]);
+        });
+
+        it('emits nothing while idle', () => {
+            const { detector, log } = setup();
+
+            detector.cancel();
+
+            expect(log).toEqual([]);
+        });
+    });
+
     it('holds its claim while a key is down and ignores keys while a group holds it', () => {
         const detector = keyAxis1d({ negative: 'q', positive: 'e' }).create(raw);
         raw.attach([detector]);

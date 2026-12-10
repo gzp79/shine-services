@@ -24,7 +24,7 @@ export function keyHold(key: string): DetectorDefinition<KeyHoldOutputs> {
     return detectorDefinition<KeyHoldOutputs>(
         `keys.hold.${name}`,
         `keys:${name}`,
-        { hold: { rest: false } },
+        { hold: {} },
         () => new KeyHoldDetector(key)
     );
 }

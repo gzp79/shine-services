@@ -171,7 +171,7 @@ sequenceDiagram
         Sys->>Sys: active schema idle? else ignore
     end
     Sys->>D: cancel in-progress gestures
-    Sys->>A: release held signals with their rest value
+    D->>A: held outputs emit their neutral value
     Sys->>Old: deactivate, drop pending state
     Sys->>New: activate
     Sys-->>App: onSchemaChanged(name)
@@ -204,8 +204,8 @@ A detector definition lists its outputs and the type each emits; a **signal** na
 type DetectorDefinition<O> = {
     id: string;
     physical: string; // the physical source it listens on; two definitions must not share one
-    // per output: the claim it runs under (default: the output name) and the rest value of a held output
-    outputs: { [K in keyof O]: { claim?: string; rest?: O[K] } };
+    // per output: the claim it runs under (default: the output name)
+    outputs: { [K in keyof O]: { claim?: string } };
     create(host: DetectorHost): Detector;
 };
 function detectorDefinition<O>(id: string, physical: string, outputs: ..., create: ...): DetectorDefinition<O>;
@@ -215,7 +215,6 @@ type Signal<T> = {
     id: string;           // detector id + output
     detector: DetectorDefinition;
     output: string;       // the detector output it reads
-    rest?: T;             // value reported when a held signal is released
 };
 function signal<O, K extends keyof O>(detector: DetectorDefinition<O>, output: K): Signal<O[K]>;
 
@@ -270,7 +269,7 @@ The catalog is small and explicit; apps import `input` and never write ids. Each
 | Conflict policy | first activation holds the group until it ends; a simultaneous decision goes to the member listed first; a denied press is voided |
 | Mappings | a signal maps to one action per schema; an action may have many signals |
 | Schema names | unique per system; the initial schema must be registered |
-| Schema switch | in-progress gestures are cancelled, held sources get their `rest` value, pending values are dropped; detectors and listeners are not recreated |
+| Schema switch | in-progress gestures are cancelled, held outputs emit their neutral value (the detector does it on `cancel`), pending values are dropped; detectors and listeners are not recreated |
 | Physical state across a switch | not carried over: a key held through a switch must be pressed again, and nothing is replayed to the new schema |
 | Continuous and discrete | outcomes call the action immediately; the game accumulates and resets its own deltas; held sources call on change only |
 | Lost input | blur, `pointercancel` and `lostpointercapture` cancel gestures and release keys |
@@ -348,7 +347,7 @@ A `Claim` can be a member of several groups; `tryClaim()` is granted when the cl
 | 8 | Invalid groups fail at build: unmapped member, duplicate, single member | block |
 | 9 | Group conflict: first activation wins, listed order breaks a simultaneous tie, independent of `map` order | state |
 | 10 | Middle tap fires while an excluded right drag runs | callback |
-| 11 | `use` releases held sources with `rest`, cancels gestures, drops pending values, keeps detectors and listeners | state |
+| 11 | `use` cancels detectors (held outputs emit their neutral value), cancels gestures, drops pending values, keeps detectors and listeners | state |
 | 12 | `autoSwitch` only while the active schema is idle; shared detector never switches | state |
 | 13 | Key held through a switch needs a new press; nothing replayed | state |
 | 14 | Gamepad dead zone and normalization; a held stick stays silent after a cancel until it is neutral | callback |

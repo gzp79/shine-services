@@ -48,7 +48,7 @@ export function keyAxis1d(mapping: KeyAxis1dKeys): DetectorDefinition<KeyAxis1dO
     return detectorDefinition<KeyAxis1dOutputs>(
         `keys.axis1d.${keys}`,
         `keys:${keys}`,
-        { value: { rest: 0 } },
+        { value: {} },
         () => new KeyAxis1dDetector(mapping)
     );
 }
@@ -59,7 +59,7 @@ export function keyAxis2d(mapping: KeyAxis2dKeys): DetectorDefinition<KeyAxis2dO
     return detectorDefinition<KeyAxis2dOutputs>(
         `keys.axis2d.${keys}`,
         `keys:${keys}`,
-        { value: { rest: { x: 0, y: 0 } } },
+        { value: {} },
         () => new KeyAxis2dDetector(mapping)
     );
 }

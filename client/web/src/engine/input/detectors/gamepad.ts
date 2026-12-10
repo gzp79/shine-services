@@ -107,17 +107,16 @@ function same(a: Value, b: Value): boolean {
 
 // A gamepad, polled by the input system's `update`.
 export function gamepad(options: GamepadOptions = {}): DetectorDefinition<GamepadOutputs> {
-    const rest = { rest: zero };
     return detectorDefinition<GamepadOutputs>(
         'gamepad',
         'gamepad',
         {
-            leftStick: rest,
-            rightStick: rest,
-            buttonA: { rest: false },
-            buttonB: { rest: false },
-            buttonX: { rest: false },
-            buttonY: { rest: false }
+            leftStick: {},
+            rightStick: {},
+            buttonA: {},
+            buttonB: {},
+            buttonX: {},
+            buttonY: {}
         },
         () => new GamepadDetector(options)
     );

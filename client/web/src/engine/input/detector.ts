@@ -57,12 +57,11 @@ export interface Detector extends RawHandlers {
 // Maps each output name of a detector to the type of value it emits, e.g. `{ delta: number; scroll: WheelScroll }`.
 export type OutputTypes = Record<string, unknown>;
 
-export type OutputMeta<T = unknown> = {
+export type OutputMeta = {
     claim?: string;
-    rest?: T;
 };
 
-export type OutputMetas<O extends OutputTypes> = { readonly [K in keyof O]: OutputMeta<O[K]> };
+export type OutputMetas<O extends OutputTypes> = { readonly [K in keyof O]: OutputMeta };
 
 export type DetectorDefinition<O extends OutputTypes = OutputTypes, D extends Detector = Detector> = {
     readonly id: string;

@@ -11,9 +11,8 @@ const never = (): DetectorBase => {
 const detectors = {
     left: detectorDefinition<PressOutputs>('left', 'pointer:0', pressOutputs, never),
     right: detectorDefinition<PressOutputs>('right', 'pointer:2', pressOutputs, never),
-    // Stand-ins until the wheel and key detectors exist
     wheel: detectorDefinition<{ delta: number }>('wheel', 'wheel', { delta: {} }, never),
-    jump: detectorDefinition<{ hold: boolean }>('jump', 'key:space', { hold: { rest: false } }, never)
+    jump: detectorDefinition<{ hold: boolean }>('jump', 'key:space', { hold: {} }, never)
 };
 
 function drag(detector: DetectorDefinition<PressOutputs>) {
@@ -41,7 +40,7 @@ class State {
         zoom: (d: number) => {
             this.zoom += d;
         },
-        click: () => {}
+        click: () => { }
     };
 }
 
@@ -118,12 +117,11 @@ describe('schema', () => {
         expect('kind' in input.left.drag.start).toBe(false);
     });
 
-    it('reads claim and rest from the detector definition', () => {
+    it('reads the claim from the detector definition', () => {
         expect(input.left.drag.delta).toMatchObject({ id: 'left.drag.delta', output: 'drag.delta' });
         expect(claimOf(input.left.drag.delta)).toMatchObject({ id: 'left.drag', name: 'drag' });
         // an output without a claim runs under the claim of its own name
         expect(claimOf(input.left.tap)).toMatchObject({ id: 'left.tap', name: 'tap' });
-        expect(input.keys.jump.rest).toBe(false);
         expect(() => signal(detectors.wheel, 'dleta' as 'delta')).toThrow(/no output/);
     });
 
@@ -141,14 +139,15 @@ describe('schema', () => {
         expect(() => source({})).toThrow(/at least one/);
     });
 
-    it('rejects a signal mapped twice and different signals sharing an id', () => {
-        expect(() =>
-            schema<State>('s')
-                .map(input.right.drag.delta, (s) => s.actions.rotate)
-                .map(input.right.drag.delta, (s) => s.actions.rotate)
-                .build()
-        ).toThrow(/mapped twice/);
+    it('allows a signal to drive several actions', () => {
+        const built = schema<State>('s')
+            .map(input.right.drag.delta, (s) => s.actions.rotate)
+            .map(input.right.drag.delta, (s) => s.actions.rotate)
+            .build();
+        expect(built.mappings).toHaveLength(2);
+    });
 
+    it('rejects different signals sharing an id', () => {
         // another definition with the same id
         const twin = detectorDefinition<PressOutputs>('right', 'pointer:3', pressOutputs, never);
         expect(() =>

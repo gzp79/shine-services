@@ -18,7 +18,7 @@ export type Signal<T> = {
     readonly id: string;
     readonly detector: DetectorDefinition;
     readonly output: string;
-    readonly rest?: T;
+    readonly _type?: T;
 };
 
 // What an app excludes: a gesture or an input and its signals, which all run under one claim, such as
@@ -44,7 +44,7 @@ function claimRef(detector: DetectorDefinition, name: string): ClaimRef {
     return ref;
 }
 
-// Names an output of a detector. Its claim and rest come from the definition.
+// Names an output of a detector. Its claim comes from the definition.
 export function signal<O extends OutputTypes, K extends keyof O & string>(
     detector: DetectorDefinition<O>,
     output: K
@@ -55,8 +55,7 @@ export function signal<O extends OutputTypes, K extends keyof O & string>(
     const result: Signal<O[K]> = {
         id: `${detector.id}.${output}`,
         detector: definition,
-        output,
-        rest: meta.rest
+        output
     };
     claims.set(result, claimRef(definition, meta.claim ?? output));
     return result;
