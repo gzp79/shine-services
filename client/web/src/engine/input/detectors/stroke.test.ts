@@ -101,6 +101,23 @@ describe('Stroke', () => {
         expect(ends).toEqual([[-1, 1, -1, 1]]);
     });
 
+    it('touch source forgets the fingers on cancel', () => {
+        const { detector, ends } = attach({ source: 'touch' });
+        key(window, 'keydown', ' ');
+        touch(container, 'pointerdown', { id: 1 });
+        raw.enabled = false;
+        detector.cancel();
+        // the lift is dropped while disabled
+        touch(container, 'pointerup', { id: 1 });
+        raw.enabled = true;
+
+        key(window, 'keydown', ' ');
+        touch(container, 'pointerdown', { id: 2, x: 0, y: 0 });
+        touch(container, 'pointerup', { id: 2, x: 0, y: 0 });
+
+        expect(ends).toEqual([[-1, 1, -1, 1]]);
+    });
+
     it('pointer source ignores touch and non-left buttons', () => {
         const { ends } = attach({ source: 'pointer' });
         key(window, 'keydown', ' ');

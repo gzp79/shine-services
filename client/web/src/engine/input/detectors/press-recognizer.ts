@@ -39,6 +39,7 @@ export type PressOptions = {
 export type PressSink = {
     emit(output: string, value: unknown): void;
     claim(name: string): Claim;
+    dragStarted?(): void;
 };
 
 type State = 'idle' | 'pressed' | 'held' | 'dragging' | 'longDragging' | 'voided';
@@ -158,6 +159,7 @@ export class PressRecognizer {
         }
         this.claim = claim;
         this.state = kind === 'drag' ? 'dragging' : 'longDragging';
+        this.sink.dragStarted?.();
         this.sink.emit(`${kind}.start`, { ...this.start });
         this.step(kind, pos);
     }

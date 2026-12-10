@@ -40,7 +40,7 @@ class State {
         zoom: (d: number) => {
             this.zoom += d;
         },
-        click: () => { }
+        click: () => {}
     };
 }
 

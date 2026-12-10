@@ -9,6 +9,7 @@ class TouchGestureDetector extends DetectorBase {
     readonly blocksTouchScroll = true;
 
     private pointerId: number | null = null;
+    private captured = false;
     private readonly fingers = new Set<number>();
     private readonly press: PressRecognizer;
 
@@ -17,7 +18,10 @@ class TouchGestureDetector extends DetectorBase {
         options?: PressOptions
     ) {
         super();
-        this.press = new PressRecognizer({ emit: (o, v) => this.emit(o, v), claim: (n) => this.claimFor(n) }, options);
+        this.press = new PressRecognizer(
+            { emit: (o, v) => this.emit(o, v), claim: (n) => this.claimFor(n), dragStarted: () => this.capture() },
+            options
+        );
     }
 
     pointerdown(ev: PointerEvent): void {
@@ -26,7 +30,6 @@ class TouchGestureDetector extends DetectorBase {
         if (this.fingers.size === 1) {
             this.beginInteraction();
             this.pointerId = ev.pointerId;
-            this.host.capturePointer(ev.pointerId);
             this.press.down(position(ev));
         } else {
             this.press.void();
@@ -49,30 +52,42 @@ class TouchGestureDetector extends DetectorBase {
     pointercancel(ev: PointerEvent): void {
         if (ev.pointerType !== 'touch') return;
         this.fingers.delete(ev.pointerId);
-        if (ev.pointerId === this.pointerId) this.cancel();
+        if (ev.pointerId === this.pointerId) this.abort();
     }
 
     blur(): void {
         this.cancel();
-        this.fingers.clear();
     }
 
     isActive(): boolean {
         return this.pointerId !== null;
     }
 
+    // Forgets the fingers too: a finger lifted while the input was off never reported its end
     cancel(): void {
-        if (this.pointerId === null) return;
-        this.press.cancel();
-        this.release();
+        this.fingers.clear();
+        this.abort();
     }
 
     state(): string {
         return this.press.label;
     }
 
+    private abort(): void {
+        if (this.pointerId === null) return;
+        this.press.cancel();
+        this.release();
+    }
+
+    private capture(): void {
+        if (this.pointerId === null || this.captured) return;
+        this.host.capturePointer(this.pointerId);
+        this.captured = true;
+    }
+
     private release(): void {
-        if (this.pointerId !== null) this.host.releasePointer(this.pointerId);
+        if (this.pointerId !== null && this.captured) this.host.releasePointer(this.pointerId);
+        this.captured = false;
         this.pointerId = null;
     }
 }

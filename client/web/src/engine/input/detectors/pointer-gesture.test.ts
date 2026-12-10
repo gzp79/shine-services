@@ -55,6 +55,27 @@ describe('PointerGesture', () => {
         expect(left!.log).toEqual(['tap:{"x":10,"y":10}']);
     });
 
+    it('captures the pointer only once a drag starts', () => {
+        const capture = vi.fn();
+        const release = vi.fn();
+        Object.assign(container, { setPointerCapture: capture, releasePointerCapture: release });
+        attach({ button: 'left' });
+
+        // a tap never captures, so a click on an overlay inside the container still reaches its target
+        pointer(container, 'pointerdown');
+        pointer(container, 'pointerup');
+        expect(capture).not.toHaveBeenCalled();
+        expect(release).not.toHaveBeenCalled();
+
+        pointer(container, 'pointerdown');
+        expect(capture).not.toHaveBeenCalled();
+        pointer(container, 'pointermove', { x: far, buttons: 1 });
+        pointer(container, 'pointermove', { x: far + 5, buttons: 1 });
+        expect(capture).toHaveBeenCalledTimes(1);
+        pointer(container, 'pointerup', { x: far + 5 });
+        expect(release).toHaveBeenCalledTimes(1);
+    });
+
     it('emits the drag lifecycle and no tap for a moved press', () => {
         const [left] = attach({ button: 'left' });
         pointer(container, 'pointerdown', { x: 0, y: 0 });

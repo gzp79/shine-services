@@ -143,6 +143,38 @@ describe('InputSystem', () => {
         expect(state.log).toEqual(['move:1,0']);
     });
 
+    it('switches to a gamepad schema that the active one does not map', () => {
+        const pads = [{ connected: true, mapping: 'standard', axes: [1, 0, 0, 0], buttons: [{ pressed: false }] }];
+        Object.defineProperty(navigator, 'getGamepads', { value: () => pads, configurable: true });
+        const onSwitch = vi.fn();
+        build({ initial: 'desktop', onSwitch });
+        system!.update(0.016);
+        delete (navigator as unknown as Record<string, unknown>).getGamepads;
+
+        expect(system!.active).toBe('pad');
+        expect(onSwitch).toHaveBeenCalledWith('pad');
+        expect(state.log).toEqual(['move:1,0']);
+    });
+
+    it('does not poll the devices of the other schemas without autoSwitch', () => {
+        const pads = [{ connected: true, mapping: 'standard', axes: [1, 0, 0, 0], buttons: [{ pressed: false }] }];
+        Object.defineProperty(navigator, 'getGamepads', { value: () => pads, configurable: true });
+        build({ initial: 'desktop', autoSwitch: false });
+        system!.update(0.016);
+        delete (navigator as unknown as Record<string, unknown>).getGamepads;
+
+        expect(system!.active).toBe('desktop');
+        expect(state.log).toEqual([]);
+    });
+
+    it('dispose can run twice', () => {
+        build();
+        system!.dispose();
+
+        expect(() => system!.dispose()).not.toThrow();
+        system = undefined;
+    });
+
     it('two systems keep their own state', () => {
         const other = new State();
         const second = inputSystem(other).schema(desktop).build(container);

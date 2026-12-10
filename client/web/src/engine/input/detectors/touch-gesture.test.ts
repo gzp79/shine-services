@@ -51,6 +51,38 @@ describe('TouchGesture', () => {
         expect(log).toEqual(['tap:{"x":5,"y":6}']);
     });
 
+    it('captures the pointer only once a drag starts', () => {
+        const capture = vi.fn();
+        const release = vi.fn();
+        Object.assign(container, { setPointerCapture: capture, releasePointerCapture: release });
+        attach();
+
+        touch(container, 'pointerdown');
+        touch(container, 'pointerup');
+        expect(capture).not.toHaveBeenCalled();
+        expect(release).not.toHaveBeenCalled();
+
+        touch(container, 'pointerdown');
+        touch(container, 'pointermove', { x: far });
+        expect(capture).toHaveBeenCalledTimes(1);
+        touch(container, 'pointerup', { x: far });
+        expect(release).toHaveBeenCalledTimes(1);
+    });
+
+    it('forgets the fingers on cancel, so a finger lifted while the input was off does not block the next', () => {
+        const { log, detector } = attach();
+        touch(container, 'pointerdown', { id: 1 });
+        raw.enabled = false;
+        detector.cancel();
+        // the lift is dropped while disabled
+        touch(container, 'pointerup', { id: 1 });
+        raw.enabled = true;
+
+        touch(container, 'pointerdown', { id: 2, x: 7 });
+        touch(container, 'pointerup', { id: 2, x: 7 });
+        expect(log).toEqual(['tap:{"x":7,"y":0}']);
+    });
+
     it('emits the drag lifecycle and no tap for a moved finger', () => {
         const { log } = attach();
         touch(container, 'pointerdown');

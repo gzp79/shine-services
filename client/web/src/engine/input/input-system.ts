@@ -53,6 +53,8 @@ export class InputSystem<S> {
     private readonly runtimes = new Map<string, SchemaRuntime>();
     private current: SchemaRuntime;
     private switching = false;
+    private disposed = false;
+    private pollers: Detector[] = [];
 
     constructor(
         private readonly state: S,
@@ -77,6 +79,7 @@ export class InputSystem<S> {
                 detector.interactionStarted = () => this.interactionStarted(definition, detector);
                 this.detectors.set(definition, detector);
             }
+            this.pollers = [...this.detectors.values()].filter((d) => typeof d.poll === 'function');
             this.raw.attach([...this.detectors.values()]);
             for (const schema of schemas) this.runtimes.set(schema.name, this.createRuntime(schema));
         } catch (error) {
@@ -110,10 +113,14 @@ export class InputSystem<S> {
         this.raw.enabled = value;
     }
 
-    // Polls the gamepads and perform any per-frame updates for the detectors that require it.
+    // Polls the gamepads and perform any per-frame updates for the detectors that require it. With
+    // `autoSwitch` the detectors of the other schemas are polled too, so that their first use can switch.
     update(dt: number): void {
         if (!this.raw.enabled) return;
-        for (const detector of this.current.pollOrder) detector.poll?.(dt);
+        const order = this.current.pollOrder;
+        for (const detector of order) detector.poll?.(dt);
+        if (this.options.autoSwitch === false) return;
+        for (const detector of this.pollers) if (!order.includes(detector)) detector.poll?.(dt);
     }
 
     // What each detector is doing, for diagnostics
@@ -124,6 +131,8 @@ export class InputSystem<S> {
     }
 
     dispose(): void {
+        if (this.disposed) return;
+        this.disposed = true;
         for (const group of this.current?.groups ?? []) group.detach();
         for (const detector of this.detectors.values()) detector.dispose();
         this.detectors.clear();

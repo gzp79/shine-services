@@ -91,7 +91,6 @@ class StrokeDetector extends DetectorBase {
 
     blur(): void {
         this.cancel();
-        this.fingers.clear();
     }
 
     // Capture mode holds the active schema, so a schema switch cannot lose a stroke that is about to start.
@@ -99,7 +98,9 @@ class StrokeDetector extends DetectorBase {
         return this.capturing || this.pointerId !== null;
     }
 
+    // Forgets the fingers too: a finger lifted while the input was off never reported its end
     cancel(): void {
+        this.fingers.clear();
         this.endStroke();
         this.setCapturing(false);
     }

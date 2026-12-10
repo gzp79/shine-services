@@ -15,6 +15,7 @@ class PointerGestureDetector extends DetectorBase {
     readonly suppressContextMenu: boolean;
 
     private pointerId: number | null = null;
+    private captured = false;
     private readonly mask: number;
     private readonly press: PressRecognizer;
 
@@ -27,7 +28,10 @@ class PointerGestureDetector extends DetectorBase {
         this.mask = buttonMasks[button];
         // A right-button press would open the context menu
         this.suppressContextMenu = button === 'right';
-        this.press = new PressRecognizer({ emit: (o, v) => this.emit(o, v), claim: (n) => this.claimFor(n) }, options);
+        this.press = new PressRecognizer(
+            { emit: (o, v) => this.emit(o, v), claim: (n) => this.claimFor(n), dragStarted: () => this.capture() },
+            options
+        );
     }
 
     pointerdown(ev: PointerEvent): void {
@@ -77,8 +81,13 @@ class PointerGestureDetector extends DetectorBase {
     private begin(ev: PointerEvent): void {
         this.beginInteraction();
         this.pointerId = ev.pointerId;
-        this.host.capturePointer(ev.pointerId);
         this.press.down(position(ev));
+    }
+
+    private capture(): void {
+        if (this.pointerId === null || this.captured) return;
+        this.host.capturePointer(this.pointerId);
+        this.captured = true;
     }
 
     private finish(ev: PointerEvent): void {
@@ -87,7 +96,8 @@ class PointerGestureDetector extends DetectorBase {
     }
 
     private release(): void {
-        if (this.pointerId !== null) this.host.releasePointer(this.pointerId);
+        if (this.pointerId !== null && this.captured) this.host.releasePointer(this.pointerId);
+        this.captured = false;
         this.pointerId = null;
     }
 }
