@@ -155,6 +155,7 @@ function Start-InForeground([string]$Service, [string]$Stage) {
 
     Set-Location (Join-Path $repoRoot "services/$Service")
     $env:RUST_BACKTRACE = 'full'
+    $env:OTEL_METRIC_EXPORT_INTERVAL = '5000' # ms; the SDK default of 60 s hides short bursts on the dashboard
     ${env:SHINE--SERVICE--PORT} = "$($servicePorts[$Service])"
     ${env:SHINE--SERVICE--TLS--CERT} = '../../certificates/scytta.crt'
     ${env:SHINE--SERVICE--TLS--KEY} = '../../certificates/scytta.key'

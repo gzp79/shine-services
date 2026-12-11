@@ -1,8 +1,8 @@
 import * as wasm from '#wasm';
-import { ASSET_KINDS, type AssetCatalog, type AssetKind } from './engine/assets/catalog';
-import { PROCEDURAL_ASSETS } from './engine/assets/procedural';
-import { WebSocketStreamHub } from './engine/net/websocket-stream-hub';
-import { createRoutedScene } from './index';
+import { ASSET_KINDS, type AssetCatalog, type AssetKind } from '../engine/assets/catalog';
+import { PROCEDURAL_ASSETS } from '../engine/assets/procedural';
+import { createRoutedScene } from '../index';
+import { WebSocketStreamHub } from './websocket-stream-hub';
 
 export const WEB_SOCKET_URL = 'wss://ws.local.scytta.com:8444/builder/api/connect';
 const ASSET_URL = 'https://assets.local.scytta.com:8093';

@@ -105,7 +105,7 @@ const desktop = (() => {
     mapPress(builder, 'middle', input.pointer.middle);
     mapPress(builder, 'right', input.pointer.right);
     return builder
-        .exclusiveGroup('stroke', [input.pointer.stroke.draw, left.tap, left.tapConfirmed, left.doubleTap, left.longTap, left.drag, left.longDrag])
+        .exclusiveGroup('stroke', [input.pointer.stroke.draw, left.tap, left.longTap, left.drag, left.longDrag])
         .exclusiveGroup('hover', [left.longDrag, input.hover.at])
         .build();
 })();
@@ -125,8 +125,6 @@ const touch = (() => {
             input.touch.stroke.draw,
             input.touch.pinch,
             finger.tap,
-            finger.tapConfirmed,
-            finger.doubleTap,
             finger.longTap,
             finger.drag,
             finger.longDrag

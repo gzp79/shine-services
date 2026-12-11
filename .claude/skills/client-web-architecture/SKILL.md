@@ -91,6 +91,10 @@ Isolated prototypes — not in `Game`, not shipped. Extend `Experiment` base cla
 Minimal pattern: extend, build geometry in ctor, call `this.start()`, lil-gui params, `regenerate()` on change.
 See `experiments/hex-mesh/` or `experiments/cdt/` as reference.
 
+## Standalone (dev-only) code
+
+`src/standalone/` is the standalone page (`index.html` → `main.ts`) and its dev `WebSocketStreamHub`. It is not part of the bundle (`src/index.ts`), which the Svelte host embeds with its own `StreamHub`. Nothing outside `standalone/` may import it (ESLint `no-restricted-imports`). The shared `StreamHub` contract stays in `engine/net/stream-hub.ts`.
+
 ## Adding things
 
 - **Resource**: construct in `Game`, dispose in `Game.dispose()`

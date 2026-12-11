@@ -91,6 +91,11 @@ impl WasmPixelMapStream {
         self.stream.pending_count() as u32
     }
 
+    /// How many pending paints syncs have dropped since the start: they are not sent again.
+    pub fn dropped_count(&self) -> f64 {
+        self.stream.dropped_count() as f64
+    }
+
     /// The colors as the user sees them (confirmed and pending), row by row.
     pub fn colors(&self) -> Vec<u8> {
         self.stream.view().pixels

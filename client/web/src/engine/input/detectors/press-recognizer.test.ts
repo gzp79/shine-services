@@ -83,7 +83,7 @@ describe('PressRecognizer', () => {
         vi.advanceTimersByTime(DetectorConst.LONG_PRESS_MS);
         drag.recognizer.move({ x: far, y: 0 });
         drag.recognizer.up({ x: far, y: 0 });
-        expect(drag.names()).toEqual(['held', 'longDrag.start','longDrag.move', 'longDrag.delta', 'longDrag.end']);
+        expect(drag.names()).toEqual(['held', 'longDrag.start', 'longDrag.move', 'longDrag.delta', 'longDrag.end']);
     });
 
     it('reports a quick drag of a long-press recognizer as a plain drag', () => {

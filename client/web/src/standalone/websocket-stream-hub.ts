@@ -1,4 +1,6 @@
-import type { StreamHub, StreamListener, StreamSubscription } from './stream-hub';
+import type { StreamHub, StreamListener, StreamSubscription } from '../engine/net/stream-hub';
+
+export type CloseInfo = { code?: number; reason?: string };
 
 interface SocketLike {
     readonly readyState: number;
@@ -6,13 +8,20 @@ interface SocketLike {
     close(): void;
     addEventListener(type: 'open', listener: () => void): void;
     addEventListener(type: 'message', listener: (event: MessageEvent) => void): void;
-    addEventListener(type: 'close', listener: () => void): void;
+    addEventListener(type: 'close', listener: (event: CloseInfo) => void): void;
     addEventListener(type: 'error', listener: () => void): void;
     removeEventListener(type: 'open', listener: () => void): void;
     removeEventListener(type: 'message', listener: (event: MessageEvent) => void): void;
-    removeEventListener(type: 'close', listener: () => void): void;
+    removeEventListener(type: 'close', listener: (event: CloseInfo) => void): void;
     removeEventListener(type: 'error', listener: () => void): void;
 }
+
+const RECONNECT_MIN_MS = 1000;
+const RECONNECT_MAX_MS = 15000;
+const CLOSE_POLICY_VIOLATION = 1008;
+const CLOSE_TRY_AGAIN_LATER = 1013;
+const CLOSE_REPLACED = 4001;
+const CLOSE_SESSION_INVALID = 4002;
 
 type Entry = {
     createListener: (userId: string) => StreamListener;
@@ -20,11 +29,28 @@ type Entry = {
     resolve?: () => void;
 };
 const SOCKET_OPEN = 1;
-const RECONNECT_MIN_MS = 1000;
-const RECONNECT_MAX_MS = 15000;
+
+// Whether the page is in the background, which is when the hub does not reconnect.
+export interface VisibilitySource {
+    readonly hidden: boolean;
+    subscribe(listener: () => void): () => void;
+}
+
+const documentVisibility: VisibilitySource = {
+    get hidden() {
+        return document.visibilityState === 'hidden';
+    },
+    subscribe(listener) {
+        document.addEventListener('visibilitychange', listener);
+        return () => document.removeEventListener('visibilitychange', listener);
+    }
+};
+
+const alwaysVisible: VisibilitySource = { hidden: false, subscribe: () => () => {} };
 
 export interface WebSocketStreamHubOptions {
     createSocket?: (url: string) => SocketLike;
+    visibility?: VisibilitySource;
 }
 
 // Standalone development implementation. It owns one reconnecting WebSocket and all stream subscriptions.
@@ -33,16 +59,27 @@ export class WebSocketStreamHub implements StreamHub {
     private socket: SocketLike | null = null;
     private userId: string | null = null;
     private reconnectTimer: ReturnType<typeof setTimeout> | null = null;
+    private reconnectAt: number | null = null;
     private reconnectAttempt = 0;
     private disposed = false;
+    private reconnectDeferred = false;
+    private readonly visibility: VisibilitySource;
+    private readonly unsubscribeVisibility: () => void;
 
     constructor(
         private readonly url: string,
         private readonly options: WebSocketStreamHubOptions = {}
-    ) {}
+    ) {
+        this.visibility = options.visibility ?? (typeof document === 'undefined' ? alwaysVisible : documentVisibility);
+        this.unsubscribeVisibility = this.visibility.subscribe(this.onVisibilityChange);
+    }
 
     get isConnected(): boolean {
         return this.socket?.readyState === SOCKET_OPEN && this.userId !== null;
+    }
+
+    get reconnectInMs(): number | null {
+        return this.reconnectAt === null ? null : Math.max(0, this.reconnectAt - Date.now());
     }
 
     connect(): void {
@@ -80,7 +117,6 @@ export class WebSocketStreamHub implements StreamHub {
                 });
             },
             sendCommand: (commandId, command) => {
-                console.log(`Sending command '${commandId}' to stream '${streamId}'`);
                 return live() && this.send({ type: 'streamCommand', streamId, commandId, command });
             },
             unsubscribe: () => {
@@ -96,8 +132,10 @@ export class WebSocketStreamHub implements StreamHub {
 
     dispose(): void {
         this.disposed = true;
+        this.unsubscribeVisibility();
         if (this.reconnectTimer !== null) clearTimeout(this.reconnectTimer);
         this.reconnectTimer = null;
+        this.reconnectAt = null;
         const socket = this.socket;
         this.socket = null;
         if (socket) {
@@ -145,6 +183,10 @@ export class WebSocketStreamHub implements StreamHub {
             }
             return;
         }
+        if (isWarningFrame(frame)) {
+            for (const entry of this.streams.values()) entry.listener?.warning?.(frame.reason);
+            return;
+        }
         if (
             typeof frame !== 'object' ||
             frame === null ||
@@ -156,19 +198,40 @@ export class WebSocketStreamHub implements StreamHub {
         this.streams.get(frame.streamId)?.listener?.frame(frame);
     };
 
-    private onClose = (): void => {
+    private onClose = (event?: CloseInfo): void => {
         const socket = this.socket;
         if (socket) this.detach(socket);
         this.socket = null;
         this.userId = null;
         for (const entry of this.streams.values()) entry.listener?.disconnected();
         if (this.disposed) return;
-        const delay = Math.min(RECONNECT_MIN_MS * 2 ** this.reconnectAttempt, RECONNECT_MAX_MS);
+        // Another connection of the user took over, or the session ended: a reconnect would only fight it.
+        if (event?.code === CLOSE_REPLACED || event?.code === CLOSE_SESSION_INVALID) {
+            console.warn(`Connection ended (${event.code}): ${event.reason ?? ''}, not reconnecting`);
+            return;
+        }
+        const refused = event?.code === CLOSE_POLICY_VIOLATION || event?.code === CLOSE_TRY_AGAIN_LATER;
+        if (refused) {
+            console.warn(`Connection refused (${event.code}): ${event.reason ?? ''}`);
+        }
+        const delay = refused
+            ? RECONNECT_MAX_MS
+            : Math.min(RECONNECT_MIN_MS * 2 ** this.reconnectAttempt, RECONNECT_MAX_MS);
         this.reconnectAttempt += 1;
+        this.reconnectAt = Date.now() + delay;
         this.reconnectTimer = setTimeout(() => {
             this.reconnectTimer = null;
-            this.connect();
+            this.reconnectAt = null;
+            // A page in the background does not reconnect; it does when it comes back.
+            if (this.visibility.hidden) this.reconnectDeferred = true;
+            else this.connect();
         }, delay);
+    };
+
+    private onVisibilityChange = (): void => {
+        if (this.visibility.hidden || !this.reconnectDeferred) return;
+        this.reconnectDeferred = false;
+        this.connect();
     };
 
     // Browsers expose no useful WebSocket error details; close drives the reconnect path.
@@ -180,6 +243,17 @@ export class WebSocketStreamHub implements StreamHub {
         socket.removeEventListener('close', this.onClose);
         socket.removeEventListener('error', this.onError);
     }
+}
+
+function isWarningFrame(frame: unknown): frame is { type: 'warning'; reason: string } {
+    return (
+        typeof frame === 'object' &&
+        frame !== null &&
+        'type' in frame &&
+        frame.type === 'warning' &&
+        'reason' in frame &&
+        typeof frame.reason === 'string'
+    );
 }
 
 function isConnectedFrame(frame: unknown): frame is { type: 'connected'; userId: string } {

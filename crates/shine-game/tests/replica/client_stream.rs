@@ -102,14 +102,6 @@ fn frame_type(frame: &str) -> String {
         .to_string()
 }
 
-fn command_id_of(frame: &str) -> Uuid {
-    serde_json::from_str::<Value>(frame).unwrap()["commandId"]
-        .as_str()
-        .unwrap()
-        .parse()
-        .unwrap()
-}
-
 #[test]
 fn the_subscribe_frame_names_the_stream() {
     let frame: Value = serde_json::from_str(&client().subscribe_frame()).unwrap();
@@ -316,20 +308,21 @@ fn a_nack_for_not_being_subscribed_subscribes_again() {
 }
 
 #[test]
-fn a_sync_resubmits_only_the_pending_commands_it_does_not_contain() {
+fn a_sync_drops_the_pending_commands_it_does_not_contain_and_counts_them() {
     let mut server = Server::new();
     let mut client = live_client(&server);
     client.submit(id(1), paint(1, 1, 1)).unwrap();
     client.submit(id(2), paint(2, 2, 2)).unwrap();
+    client.submit(id(3), paint(3, 3, 3)).unwrap();
     server.append(1, ME, paint(1, 1, 1));
 
     let out = client.handle_message(&server.sync(None, 0));
 
-    assert_eq!(out.len(), 1);
-    assert_eq!(frame_type(&out[0]), "streamCommand");
-    assert_eq!(command_id_of(&out[0]), id(2));
-    assert_eq!(client.pending_count(), 1);
-    assert_eq!(at(&client.view(), 2, 2), 2);
+    assert!(out.is_empty());
+    assert_eq!(client.pending_count(), 0);
+    assert_eq!(client.dropped_count(), 2);
+    assert_eq!(at(&client.view(), 1, 1), 1);
+    assert_eq!(at(&client.view(), 2, 2), 0);
 }
 
 #[test]
@@ -351,7 +344,7 @@ fn a_reset_waits_for_the_next_sync_and_keeps_the_view() {
 }
 
 #[test]
-fn desynced_stops_submits_and_keeps_the_pending_for_a_later_sync() {
+fn desynced_stops_submits_and_the_next_sync_drops_the_pending() {
     let server = Server::new();
     let mut client = live_client(&server);
     client.submit(id(1), paint(2, 2, 6)).unwrap();
@@ -364,7 +357,9 @@ fn desynced_stops_submits_and_keeps_the_pending_for_a_later_sync() {
 
     let out = client.handle_message(&server.sync(None, 0));
     assert_eq!(client.status(), StreamStatus::Live);
-    assert_eq!(command_id_of(&out[0]), id(1));
+    assert!(out.is_empty());
+    assert_eq!(client.pending_count(), 0);
+    assert_eq!(client.dropped_count(), 1);
 }
 
 #[test]
@@ -486,7 +481,7 @@ fn the_pending_commands_are_listed_in_the_order_they_were_submitted() {
 }
 
 #[test]
-fn a_resync_waits_for_a_new_sync_and_keeps_the_view_and_the_pending() {
+fn a_resync_waits_for_a_new_sync_and_keeps_the_view_and_the_pending_until_it_arrives() {
     let mut server = Server::new();
     server.append(9, OTHER, paint(1, 1, 5));
     let mut client = live_client(&server);
@@ -502,5 +497,7 @@ fn a_resync_waits_for_a_new_sync_and_keeps_the_view_and_the_pending() {
     let out = client.handle_message(&server.sync(None, 0));
 
     assert_eq!(client.status(), StreamStatus::Live);
-    assert_eq!(command_id_of(&out[0]), id(1));
+    assert!(out.is_empty());
+    assert_eq!(client.pending_count(), 0);
+    assert_eq!(client.dropped_count(), 1);
 }

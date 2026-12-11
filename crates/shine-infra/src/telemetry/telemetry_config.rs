@@ -1,5 +1,10 @@
 use serde::{Deserialize, Serialize};
 
+#[cfg(feature = "ot_otlp")]
+use crate::serde::duration;
+#[cfg(feature = "ot_otlp")]
+use std::time::Duration;
+
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub enum ConsoleLogFormat {
@@ -37,7 +42,11 @@ pub enum Metering {
     /// Enable OpenTelemetry exporter
     #[cfg(feature = "ot_otlp")]
     #[serde(rename = "otlp")]
-    OpenTelemetryProtocol { endpoint: String },
+    OpenTelemetryProtocol {
+        endpoint: String,
+        #[serde(default = "duration::seconds::<60>", with = "duration::seconds")]
+        export_interval: Duration,
+    },
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]

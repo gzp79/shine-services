@@ -4,6 +4,7 @@ export interface StreamListener {
     frame(frame: unknown): void;
     connected(): void;
     disconnected(): void;
+    warning?(reason: string): void;
 }
 
 export interface StreamSubscription {
@@ -15,5 +16,6 @@ export interface StreamSubscription {
 // Scene-facing transport contract. Hosts provide the implementation and own its lifetime.
 export interface StreamHub {
     readonly isConnected: boolean;
+    readonly reconnectInMs?: number | null;
     createSubscription(streamId: string, createListener: (userId: string) => StreamListener): StreamSubscription;
 }

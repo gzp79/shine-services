@@ -5,7 +5,7 @@ import type { AssetCatalogBuilder } from './engine/assets/catalog';
 import { RendererUnavailableError, hasRenderBackend } from './engine/compositor/render-backend';
 import type { StreamHub } from './engine/net/stream-hub';
 import { SceneRuntime } from './engine/scene-runtime';
-import { createContent, scenes } from './scene-registry';
+import { loadScene, scenes } from './scene-registry';
 
 export type { StreamHub, StreamListener, StreamSubscription } from './engine/net/stream-hub';
 
@@ -42,13 +42,18 @@ async function createSharedRenderer(): Promise<WebGPURenderer> {
     return renderer;
 }
 
+function toError(value: unknown): Error {
+    return value instanceof Error ? value : new Error(String(value));
+}
+
 export async function createScene(container: HTMLElement, id: string, config: SceneConfig): Promise<SceneHandle> {
     const renderer = await createSharedRenderer();
     const runtime = new SceneRuntime(renderer, config.onError);
     try {
+        const create = await loadScene(id);
         container.appendChild(renderer.domElement);
         runtime.run((runtime) =>
-            createContent(id, {
+            create({
                 container,
                 renderer,
                 runtime,
@@ -57,8 +62,10 @@ export async function createScene(container: HTMLElement, id: string, config: Sc
             })
         );
     } catch (error) {
-        runtime.dispose();
-        throw error;
+        // A load fault has not been reported yet; a construction fault already was, and this is then a no-op.
+        const fatal = toError(error);
+        runtime.reportFatal(fatal);
+        throw fatal;
     }
     return handle(runtime);
 }
@@ -67,10 +74,14 @@ export async function createRoutedScene(container: HTMLElement, config: SceneCon
     const renderer = await createSharedRenderer();
     const runtime = new SceneRuntime(renderer, config.onError);
 
-    function navigate(): void {
-        const hash = window.location.hash.replace('#', '');
+    let navigation = 0;
+    async function navigate(): Promise<void> {
+        // The newest navigation wins: a scene that finishes loading after another navigation started is dropped.
+        const current = ++navigation;
+        const create = await loadScene(window.location.hash.replace('#', ''));
+        if (current !== navigation) return;
         runtime.run((runtime) =>
-            createContent(hash, {
+            create({
                 container,
                 renderer,
                 runtime,
@@ -82,20 +93,17 @@ export async function createRoutedScene(container: HTMLElement, config: SceneCon
 
     try {
         container.appendChild(renderer.domElement);
-        navigate();
+        await navigate();
     } catch (error) {
-        runtime.dispose();
-        throw error;
+        const fatal = toError(error);
+        runtime.reportFatal(fatal);
+        throw fatal;
     }
 
-    // A navigation after startup can no longer reject createRoutedScene, so a failed rebuild is a
+    // A navigation after startup can no longer reject createRoutedScene, so a failed load or rebuild is a
     // runtime fault routed through the same channel as a live fault.
     window.addEventListener('hashchange', () => {
-        try {
-            navigate();
-        } catch (error) {
-            runtime.reportFatal(error instanceof Error ? error : new Error(String(error)));
-        }
+        navigate().catch((error: unknown) => runtime.reportFatal(toError(error)));
     });
 
     return handle(runtime);

@@ -145,6 +145,8 @@ async fn every_reason_maps_to_its_close_code() {
         (DisconnectReason::Client, close_code::NORMAL),
         (DisconnectReason::Shutdown, close_code::AWAY),
         (DisconnectReason::RateLimited, close_code::POLICY),
+        (DisconnectReason::SubscribeRateLimited, close_code::POLICY),
+        (DisconnectReason::InvalidFrames, close_code::POLICY),
         (DisconnectReason::Replaced, 4001),
         (DisconnectReason::RegistryInactive, 4001),
         (DisconnectReason::SessionInvalid, 4002),
@@ -387,6 +389,7 @@ fn limits(frames: u32, subscribes: u32, violation_limit: u32) -> SocketLimits {
     SocketLimits {
         frames: RateLimit::new(frames, 0.001),
         subscribes: RateLimit::new(subscribes, 0.001),
+        warn_at: 0.8,
         violation_limit,
     }
 }
@@ -402,47 +405,39 @@ fn nack(command_id: Uuid, reason: &str) -> serde_json::Value {
     serde_json::json!({"type": "streamNack", "streamId": "chat:s", "commandId": command_id, "reason": reason})
 }
 
-#[test(serial = "hub-service")]
-async fn a_denied_command_is_nacked_rate_limited_with_its_command_id() {
-    let mut test = TestHub::default_from_env().await;
-    let mut client = Client::open_limited(&mut test, Uuid::new_v4(), limits(1, 10, 20)).await;
-    let (first, second) = (Uuid::new_v4(), Uuid::new_v4());
+/// A frame as json: the content of a text frame, `{"close": [code, reason]}` for a close frame.
+fn frame_summary(frame: &WsMessage) -> serde_json::Value {
+    match frame {
+        WsMessage::Close(Some(frame)) => close_summary(frame.code, frame.reason.as_str()),
+        frame => text_json(frame),
+    }
+}
 
-    // The hub has no streams, so the allowed command is refused for it; the second is over the budget.
-    client.send(&command_frame(first));
-    client.send(&command_frame(second));
-
-    assert_eq!(text_json(&client.next_frame().await), nack(first, "notSubscribed"));
-    assert_eq!(text_json(&client.next_frame().await), nack(second, "rateLimited"));
+fn close_summary(code: u16, reason: &str) -> serde_json::Value {
+    serde_json::json!({"close": [code, reason]})
 }
 
 #[test(serial = "hub-service")]
-async fn a_denied_subscribe_fails_rate_limited() {
-    let mut test = TestHub::default_from_env().await;
-    let mut client = Client::open_limited(&mut test, Uuid::new_v4(), limits(10, 1, 20)).await;
-    let subscribe = r#"{"type":"streamSubscribe","streamId":"chat:s"}"#;
-
-    client.send(subscribe);
-    client.send(subscribe);
-
-    let failed =
-        |reason: &str| serde_json::json!({"type": "streamSubscribeFailed", "streamId": "chat:s", "reason": reason});
-    assert_eq!(text_json(&client.next_frame().await), failed("failed"));
-    assert_eq!(text_json(&client.next_frame().await), failed("rateLimited"));
-}
-
-#[test(serial = "hub-service")]
-async fn a_flood_closes_the_socket_with_policy_violation_and_a_neighbour_is_untouched() {
+async fn a_command_over_the_budget_closes_the_socket_without_a_nack_and_a_neighbour_is_untouched() {
     let mut test = TestHub::default_from_env().await;
     let mut neighbour = Client::open(&mut test, Uuid::new_v4()).await;
-    let flooder = Client::open_limited(&mut test, Uuid::new_v4(), limits(2, 10, 3)).await;
+    let flooder = Client::open_limited(&mut test, Uuid::new_v4(), limits(2, 10, 20)).await;
     let flooder_user = flooder.connection_id;
+    let ids: Vec<Uuid> = (0..5).map(|_| Uuid::new_v4()).collect();
 
-    // Two frames pass, the next three are denied: the third denial ends the socket.
-    for _ in 0..5 {
-        flooder.send(r#"{"type":"unknown"}"#);
+    // Two commands pass (the hub has no streams, so it refuses them). The third finds the bucket empty and ends the
+    // socket: it gets no answer, and what comes after it is not read. The answers to the first two are not
+    // guaranteed to be written before the close.
+    for id in &ids {
+        flooder.send(&command_frame(*id));
     }
-    assert_eq!(flooder.finished().await, [close(close_code::POLICY, "rate_limited")]);
+    let frames: Vec<_> = flooder.finished().await.iter().map(frame_summary).collect();
+    assert_eq!(frames.last(), Some(&close_summary(close_code::POLICY, "rate_limited")));
+    let nacks: Vec<_> = frames.iter().filter(|frame| frame["type"] == "streamNack").collect();
+    assert!(
+        nacks.len() <= 2 && !nacks.contains(&&nack(ids[2], "rateLimited")),
+        "{frames:?}"
+    );
 
     let seen = test.wait_all_commands().await;
     assert_eq!(seen.drops(), BTreeMap::from([(DisconnectReason::RateLimited, 1)]));
@@ -455,16 +450,83 @@ async fn a_flood_closes_the_socket_with_policy_violation_and_a_neighbour_is_unto
 }
 
 #[test(serial = "hub-service")]
-async fn a_flood_of_unparseable_and_binary_frames_closes_without_answers() {
+async fn a_client_is_warned_once_before_its_budget_is_used_up() {
     let mut test = TestHub::default_from_env().await;
-    let client = Client::open_limited(&mut test, Uuid::new_v4(), limits(1, 10, 3)).await;
+    let client = Client::open_limited(&mut test, Uuid::new_v4(), limits(10, 10, 20)).await;
+
+    // Ten commands pass, the eleventh finds the bucket empty. The warning comes with the eighth or ninth, which
+    // is still handled.
+    for _ in 0..11 {
+        client.send(&command_frame(Uuid::new_v4()));
+    }
+    let frames = client.finished().await;
+
+    // The close beats what is still queued, so the warning is not guaranteed to be written before it.
+    let summaries: Vec<_> = frames.iter().map(frame_summary).collect();
+    let warning = serde_json::json!({"type": "warning", "reason": "rateLimit"});
+    assert!(
+        summaries.iter().filter(|frame| **frame == warning).count() <= 1,
+        "{summaries:?}"
+    );
+    assert_eq!(
+        summaries.last(),
+        Some(&close_summary(close_code::POLICY, "rate_limited"))
+    );
+}
+
+#[test(serial = "hub-service")]
+async fn a_subscribe_over_the_budget_closes_the_socket_with_its_own_reason() {
+    let mut test = TestHub::default_from_env().await;
+    let client = Client::open_limited(&mut test, Uuid::new_v4(), limits(100, 1, 20)).await;
+
+    // The first subscribe passes (and fails in the hub, which has no streams), the second ends the socket.
+    for _ in 0..3 {
+        client.send(r#"{"type":"streamSubscribe","streamId":"chat:s"}"#);
+    }
+    let frames = client.finished().await;
+    // The close beats the queued answer, so the failure of the first subscribe is not guaranteed to be written.
+    let frames: Vec<_> = frames.iter().map(frame_summary).collect();
+    assert_eq!(
+        frames.last(),
+        Some(&close_summary(close_code::POLICY, "subscribe_rate_limited"))
+    );
+    assert!(frames.len() <= 2, "{frames:?}");
+
+    let seen = test.wait_all_commands().await;
+    assert_eq!(
+        seen.drops(),
+        BTreeMap::from([(DisconnectReason::SubscribeRateLimited, 1)])
+    );
+}
+
+#[test(serial = "hub-service")]
+async fn frames_that_are_not_requests_close_the_socket_at_the_violation_limit_without_answers() {
+    let mut test = TestHub::default_from_env().await;
+    let client = Client::open_limited(&mut test, Uuid::new_v4(), limits(100, 10, 3)).await;
 
     client.send("not json");
     client.send_frame(WsMessage::Binary(Default::default()));
+    client.send(r#"{"type":"unknown"}"#);
     client.send("not json");
-    client.send_frame(WsMessage::Binary(Default::default()));
 
-    assert_eq!(client.finished().await, [close(close_code::POLICY, "rate_limited")]);
+    assert_eq!(client.finished().await, [close(close_code::POLICY, "invalid_frames")]);
+    let seen = test.wait_all_commands().await;
+    assert_eq!(seen.drops(), BTreeMap::from([(DisconnectReason::InvalidFrames, 1)]));
+}
+
+#[test(serial = "hub-service")]
+async fn a_valid_request_between_the_invalid_frames_keeps_the_socket_open() {
+    let mut test = TestHub::default_from_env().await;
+    let mut client = Client::open_limited(&mut test, Uuid::new_v4(), limits(1000, 10, 3)).await;
+
+    for _ in 0..20 {
+        client.send("not json");
+        client.send(&command_frame(Uuid::new_v4()));
+    }
+    for _ in 0..20 {
+        assert_eq!(text_json(&client.next_frame().await)["type"], "streamNack");
+    }
+    assert!(!client.server.is_finished());
 }
 
 #[test(serial = "hub-service")]
@@ -477,8 +539,12 @@ async fn ping_and_pong_frames_are_not_charged() {
         client.send_frame(WsMessage::Ping(Default::default()));
         client.send_frame(WsMessage::Pong(Default::default()));
     }
-    // The one frame token is still there.
+    // The one frame token is still there; using it up is a warning, and the frame is handled.
     client.send(&command_frame(command_id));
+    assert_eq!(
+        text_json(&client.next_frame().await),
+        serde_json::json!({"type": "warning", "reason": "rateLimit"})
+    );
     assert_eq!(text_json(&client.next_frame().await), nack(command_id, "notSubscribed"));
     assert!(!client.server.is_finished());
 }
@@ -661,4 +727,90 @@ async fn a_peer_that_answers_the_pings_is_not_idle() {
     client.leave();
     let frames = client.finished().await;
     assert_eq!(frames.last(), Some(&close(close_code::NORMAL, "client")), "{frames:?}");
+}
+
+// --- Refused connects ------------------------------------------------------------------------------
+
+/// Refuses a socket for `refusal` and returns the frames it sent; the peer answers with its close.
+async fn refused(refusal: AdmissionError) -> Vec<WsMessage> {
+    let (to_server, server_rx) = socket::unbounded::<Result<WsMessage, Infallible>>();
+    let (server_tx, from_server) = socket::unbounded::<WsMessage>();
+    to_server.unbounded_send(Ok(WsMessage::Close(None))).unwrap();
+    refuse_socket(server_tx, server_rx, Uuid::nil(), &refusal, SocketTimeouts::default()).await;
+    from_server.collect().await
+}
+
+#[test]
+async fn a_connect_over_the_rate_is_refused_with_policy_violation() {
+    assert_eq!(
+        refused(AdmissionError::RateLimited {
+            retry_after: Duration::from_secs(10)
+        })
+        .await,
+        [close(close_code::POLICY, "connect_rate_limited")]
+    );
+}
+
+#[test]
+async fn a_connect_with_no_place_left_is_refused_with_try_again_later() {
+    assert_eq!(refused(AdmissionError::Full).await, [close(close_code::AGAIN, "full")]);
+}
+
+#[test]
+async fn a_refused_socket_gets_the_close_frame_and_ends_when_the_peer_answers() {
+    let (to_server, server_rx) = socket::unbounded::<Result<WsMessage, Infallible>>();
+    let (server_tx, mut from_server) = socket::unbounded::<WsMessage>();
+    let server = tokio::spawn(refuse_socket(
+        server_tx,
+        server_rx,
+        Uuid::nil(),
+        &AdmissionError::Full,
+        SocketTimeouts::default(),
+    ));
+
+    assert_eq!(
+        timeout(WAIT_TIMEOUT, from_server.next()).await.unwrap(),
+        Some(close(close_code::AGAIN, "full"))
+    );
+    to_server.unbounded_send(Ok(WsMessage::Close(None))).unwrap();
+    timeout(WAIT_TIMEOUT, server)
+        .await
+        .expect("the socket was not ended")
+        .unwrap();
+}
+
+#[test]
+async fn a_refused_socket_ends_when_the_peer_is_gone() {
+    let (to_server, server_rx) = socket::unbounded::<Result<WsMessage, Infallible>>();
+    let (server_tx, from_server) = socket::unbounded::<WsMessage>();
+    drop(to_server);
+    refuse_socket(
+        server_tx,
+        server_rx,
+        Uuid::nil(),
+        &AdmissionError::Full,
+        SocketTimeouts::default(),
+    )
+    .await;
+    assert_eq!(
+        from_server.collect::<Vec<_>>().await,
+        [close(close_code::AGAIN, "full")]
+    );
+}
+
+#[test]
+async fn a_refused_socket_does_not_wait_for_a_silent_peer_for_long() {
+    // The peer keeps its side open and never answers.
+    let (_to_server, server_rx) = socket::unbounded::<Result<WsMessage, Infallible>>();
+    let (server_tx, _from_server) = socket::unbounded::<WsMessage>();
+    let timeouts = SocketTimeouts {
+        send_drain: Duration::from_millis(50),
+        ..SocketTimeouts::default()
+    };
+    timeout(
+        WAIT_TIMEOUT,
+        refuse_socket(server_tx, server_rx, Uuid::nil(), &AdmissionError::Full, timeouts),
+    )
+    .await
+    .expect("the refused socket held on to a silent peer");
 }

@@ -306,7 +306,7 @@ impl TelemetryService {
                 return Ok(());
             }
             #[cfg(feature = "ot_otlp")]
-            Metering::OpenTelemetryProtocol { endpoint } => {
+            Metering::OpenTelemetryProtocol { endpoint, export_interval } => {
                 tracing::info!("Registering OpenTelemetryProtocol metric exporter...");
                 let exporter = opentelemetry_otlp::MetricExporter::builder()
                     .with_tonic()
@@ -314,7 +314,11 @@ impl TelemetryService {
                     .build()?;
                 SdkMeterProvider::builder()
                     .with_resource(resource.clone())
-                    .with_periodic_exporter(exporter)
+                    .with_reader(
+                        opentelemetry_sdk::metrics::PeriodicReader::builder(exporter)
+                            .with_interval(*export_interval)
+                            .build(),
+                    )
                     .build()
             }
         };

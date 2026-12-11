@@ -1,6 +1,3 @@
-//! The client side of a command stream: the replayed state, the commands not confirmed yet, and the
-//! reactions to the frames of the server. It does no I/O; the caller moves the frames.
-
 use crate::replica::{
     decode_command, decode_snapshot, parse_server_message, ClientMessage, CommandEnvelope, CommandHeader, ReplayState,
     Replica, ServerMessage, StreamId, WireCommand,
@@ -44,6 +41,7 @@ pub struct ClientStream<S: ReplayState> {
     hashes: VecDeque<(i64, u64)>,
     status: StreamStatus,
     revision: u32,
+    dropped: u64,
 }
 
 fn parse_hash(text: &str) -> Option<u64> {
@@ -60,6 +58,7 @@ impl<S: ReplayState> ClientStream<S> {
             hashes: VecDeque::new(),
             status: StreamStatus::Waiting,
             revision: 0,
+            dropped: 0,
         }
     }
 
@@ -75,6 +74,12 @@ impl<S: ReplayState> ClientStream<S> {
     /// The state the server confirmed.
     pub fn confirmed(&self) -> &S {
         self.replica.state()
+    }
+
+    /// How many pending commands were dropped by syncs since the start: a sync leaves the commands that it does
+    /// not list unconfirmed and gone, they are not sent again.
+    pub fn dropped_count(&self) -> u64 {
+        self.dropped
     }
 
     pub fn pending_count(&self) -> usize {
@@ -114,7 +119,7 @@ impl<S: ReplayState> ClientStream<S> {
     }
 
     /// Asks the server for the state again, as after a connect: waits for the sync (the view stays), and
-    /// the pending commands are sent again with it. Returns the frame to send.
+    /// the pending commands that it does not list are dropped. Returns the frame to send.
     pub fn resync(&mut self) -> String {
         self.status = StreamStatus::Waiting;
         self.subscribe_frame()
@@ -197,12 +202,13 @@ impl<S: ReplayState> ClientStream<S> {
         self.hashes = hashes;
         self.pending
             .retain(|pending| !commands.iter().any(|wire| wire.command_id == pending.command_id));
+        // The client cannot tell which of its pending commands the server took before the snapshot, so none is
+        // sent again: what the sync shows is the truth, and the rest is lost.
+        self.dropped += self.pending.len() as u64;
+        self.pending.clear();
         self.status = StreamStatus::Live;
         self.revision = self.revision.wrapping_add(1);
-        self.pending
-            .iter()
-            .map(|pending| command_frame(&self.stream_id, pending.command_id, &pending.command))
-            .collect()
+        Vec::new()
     }
 
     fn on_commands(&mut self, commands: Vec<WireCommand>) -> Vec<String> {

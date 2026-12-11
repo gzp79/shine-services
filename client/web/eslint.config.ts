@@ -8,6 +8,24 @@ const config: ReturnType<typeof ts.config> = [
     ...ts.configs.recommended,
     prettier,
     {
+        // The standalone page and its dev hub are not part of the bundle (`src/index.ts`).
+        files: ['src/**/*.ts'],
+        ignores: ['src/standalone/**'],
+        rules: {
+            'no-restricted-imports': [
+                'error',
+                {
+                    patterns: [
+                        {
+                            group: ['**/standalone', '**/standalone/*'],
+                            message: 'src/standalone is dev-only; the bundle must not import it.'
+                        }
+                    ]
+                }
+            ]
+        }
+    },
+    {
         plugins: {
             '@stylistic': stylistic
         },

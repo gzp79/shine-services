@@ -1,42 +1,63 @@
 import type { Scene, SceneContext } from './engine/scene';
-import { AssetViewer } from './experiments/asset-viewer/index';
-import { Cdt } from './experiments/cdt/index';
-import { HexMesh } from './experiments/hex-mesh/index';
-import { InputControl } from './experiments/input-control/index';
-import { InstancedColorMeshExp } from './experiments/instanced-color-mesh/index';
-import { PixelMapExperiment } from './experiments/pixel-map/index';
-import { TileChunk } from './experiments/tile-chunk/index';
-import { Trilinear } from './experiments/trilinear/index';
-import { WorldNeighbors } from './experiments/world-neighbors/index';
-import { Game } from './game/game';
+
+type SceneClass = new (context: SceneContext) => Scene;
+export type SceneFactory = (context: SceneContext) => Scene;
 
 export interface SceneEntry {
     id: string; // '' = the shipped game
     title: string;
-    create: (context: SceneContext) => Scene;
+    // Loads the module on first use, so a fault while evaluating one scene's module cannot stop the others
+    // and surfaces as a scene fault the host can show.
+    load: () => Promise<SceneClass>;
 }
 
 // Single source of truth for selectable scenes. Add an experiment with one entry.
 export const scenes: SceneEntry[] = [
-    { id: '', title: 'Game', create: (context) => new Game(context) },
-    { id: 'hex-mesh', title: 'Hex Mesh', create: (context) => new HexMesh(context) },
-    { id: 'cdt', title: 'CDT', create: (context) => new Cdt(context) },
-    { id: 'input-events', title: 'Input Events', create: (context) => new InputControl(context) },
-    { id: 'trilinear', title: 'Trilinear', create: (context) => new Trilinear(context) },
-    { id: 'world-neighbors', title: 'World Neighbors', create: (context) => new WorldNeighbors(context) },
-    { id: 'tile-chunk', title: 'Tile Chunk', create: (context) => new TileChunk(context) },
+    { id: '', title: 'Game', load: () => import('./game/game').then((m) => m.Game) },
+    { id: 'hex-mesh', title: 'Hex Mesh', load: () => import('./experiments/hex-mesh/index').then((m) => m.HexMesh) },
+    { id: 'cdt', title: 'CDT', load: () => import('./experiments/cdt/index').then((m) => m.Cdt) },
+    {
+        id: 'input-events',
+        title: 'Input Events',
+        load: () => import('./experiments/input-control/index').then((m) => m.InputControl)
+    },
+    {
+        id: 'trilinear',
+        title: 'Trilinear',
+        load: () => import('./experiments/trilinear/index').then((m) => m.Trilinear)
+    },
+    {
+        id: 'world-neighbors',
+        title: 'World Neighbors',
+        load: () => import('./experiments/world-neighbors/index').then((m) => m.WorldNeighbors)
+    },
+    {
+        id: 'tile-chunk',
+        title: 'Tile Chunk',
+        load: () => import('./experiments/tile-chunk/index').then((m) => m.TileChunk)
+    },
     {
         id: 'instanced-color-mesh',
         title: 'Instanced Color Mesh',
-        create: (context) => new InstancedColorMeshExp(context)
+        load: () => import('./experiments/instanced-color-mesh/index').then((m) => m.InstancedColorMeshExp)
     },
-    { id: 'asset-viewer', title: 'Asset Viewer', create: (context) => new AssetViewer(context) },
-    { id: 'pixel-map', title: 'Pixel Map', create: (context) => new PixelMapExperiment(context) }
+    {
+        id: 'asset-viewer',
+        title: 'Asset Viewer',
+        load: () => import('./experiments/asset-viewer/index').then((m) => m.AssetViewer)
+    },
+    {
+        id: 'pixel-map',
+        title: 'Pixel Map',
+        load: () => import('./experiments/pixel-map/index').then((m) => m.PixelMapExperiment)
+    }
 ];
 
 const sceneById = new Map(scenes.map((s) => [s.id, s]));
 
-export function createContent(id: string, context: SceneContext): Scene {
+// Loads the scene of an id (the game for an unknown id) and returns how to construct it.
+export async function loadScene(id: string): Promise<SceneFactory> {
     const entry = sceneById.get(id) ?? sceneById.get('')!;
-    return entry.create(context);
+    const SceneType = await entry.load();
+    return (context) => new SceneType(context);
 }

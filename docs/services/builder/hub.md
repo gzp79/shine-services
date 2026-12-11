@@ -85,12 +85,13 @@ flowchart TB
 | Direction | Message | Path | When overloaded |
 |---|---|---|---|
 | to hub | `streamCommand` | Receive task → registry `push` → Redis inbox → worker. Does not touch the control queue or the loop. | Inbox back-pressure: nack `busy`, the connection stays. |
-| to hub | `streamSubscribe` | Registry `open` (authorize) → control queue → loop publishes `Subscribed` → dispatcher → worker. | Subscribe bucket of the socket; refusal is `streamSubscribeFailed`. |
+| to hub | `streamSubscribe` | Registry `open` (authorize) → control queue → loop publishes `Subscribed` → dispatcher → worker. | Subscribe bucket of the socket: when it is empty the socket is closed (`subscribe_rate_limited`). |
 | to hub | `streamUnsubscribe` | Registry `close` → control queue → loop publishes `Unsubscribed`. | Frame bucket of the socket. |
 | to hub | `ping` | Receive task → `send_to_user` or `broadcast` → queue of the target. Off unless `ping_enabled`. | Frame bucket of the socket. |
 | to hub | connect, disconnect, drop | Control queue → loop → `Connections` and the Redis registry. | Local connects are limited by admission; remote registry notifications are not covered by this instance's cap. See [Hub Load Protection](hub-load-protection.md). |
 | to client | `streamSync`, `streamCommands`, `streamCheckpoint`, `streamDesynced` | Worker → `StreamEgress::send` → `Connections` → queue. Ordered per connection. | A full queue drops the connection as `slow_consumer`. |
-| to client | `streamNack`, `streamSubscribeFailed` | The answer of a refused request goes from the receive task into the queue; a failed stream is answered by the hub with `streamDesynced`. | Lost with a full queue; that client is dropped anyway. |
+| to client | `streamNack`, `streamSubscribeFailed` | The answer of a refused request goes from the receive task into the queue; a failed stream is answered by the hub with `streamDesynced`. The rate is never a refusal: see `warning` and the close below. | Lost with a full queue; that client is dropped anyway. |
+| to client | `warning` | The receive task queues `HubEvent::RateLimitWarning` for its own client once, when the frame bucket is 80 % used (`warn_at`); the frame is still handled. Advisory, never published. | Lost with a full queue, or when the close that follows beats it. |
 | to client | `ping` | Topic delivery → direct queue of topic-matching connection(s). | Bounded queue; failed send closes the connection. |
 | to client | close frame | The close slot, see [Ending a connection](#ending-a-connection). | Cannot be full. |
 
@@ -328,13 +329,17 @@ Every end of a connection is one `DisconnectReason`, set through `SocketSender::
 |---|---|---|---|
 | `Client` | Receive task, the peer closed or went away | 1000 | None; the client is gone. Not a drop. |
 | `Shutdown` | Hub loop, the hub stops | 1001 | Reconnect with backoff, possibly to another instance. |
-| `RateLimited` | Receive task, the socket budget is exhausted | 1008 | Back off, then reconnect. |
+| `RateLimited` | Receive task, the frame budget is exhausted: a close frame only, no nack, a `warning` frame may have come before | 1008 | Back off (the longest backoff), then reconnect. |
+| `SubscribeRateLimited` | Receive task, the subscribe budget is exhausted | 1008 | As `RateLimited`. |
+| `InvalidFrames` | Receive task, `violation_limit` invalid frames (net of valid ones) | 1008 | As `RateLimited`; it is a client bug. |
 | `Replaced` | Hub loop, a newer connection of the user | 4001 | Do not reconnect; show that another tab took over. |
 | `RegistryInactive` | Hub loop, another instance took the user over | 4001 | As `Replaced`. |
 | `SessionInvalid` | Session checker, through the hub | 4002 | Do not reconnect; the user signs in again. |
 | `HeartbeatInactive` | Heartbeat, the registry row is gone | 4000 | Reconnect with backoff. |
 | `SlowConsumer` | The first send that finds the queue full | 4000 | Reconnect with backoff. |
 | `DeadChannel` | The first send that finds the queue closed | 4000 | Reconnect with backoff. |
+
+A connect attempt that is refused (the connect rate or a full instance) is also answered with a close frame, 1008 `connect_rate_limited` or 1013 `full`, on a socket the hub never registers; see [Hub Load Protection](hub-load-protection.md#refused-connects).
 
 A close that no reason explains (a dropped connection, a failed write) carries no code; the client sees 1006 and backs off like for 4000.
 
@@ -364,8 +369,9 @@ The development `WebSocketStreamHub` owns one reconnecting socket and notifies i
 
 | Concern | Rule |
 |---|---|
-| Reconnect | On close it reconnects after a deterministic exponential delay, from 1 s up to 15 s. It adds no jitter and does not distinguish close codes. The attempt counter resets on WebSocket `open`, so a socket that opens and then closes again retries after 1 s. |
+| Reconnect | On close it reconnects after a deterministic exponential delay, from 1 s up to 15 s. It adds no jitter. After a 4001 (`Replaced`) or 4002 (`SessionInvalid`) close it does not reconnect, so two tabs of one user do not take the connection from each other in a loop. After a 1008 or 1013 close (a refused connect, a flood, invalid frames) it waits the longest delay, 15 s. The attempt counter resets on WebSocket `open`, so a socket that opens and then closes again retries after 1 s. |
 | Activation | On `connected`, it activates every stream subscription. Stream-specific state and resync behavior belong to the client replica. |
+| Warning | A `warning` frame (`rateLimit`) is not a stream frame; the hub hands it to every stream listener (`warning?(reason)`). A client should slow its sending: the pixel map halves its send rate. |
 | Stream failure | `ClientStream` marks `streamDesynced` and any subscribe failure as `Desynced`; a `notSubscribed` nack triggers resubscribe. The pixel-map experiment retries a desynced stream after 5 s. |
 | Pending commands | `ClientStream` retains pending commands across a sync and resends those not yet present in the server's command batch; any nack removes that command from pending. |
 | Socket construction | An exception from `new WebSocket` is not caught by this development client; the close-driven reconnect path is not reached. |
@@ -385,7 +391,7 @@ A *control command* is the hub's own input (connect, disconnect, registry change
 |---|---|
 | `hub_connections` | Live connections. |
 | `hub_connections_dropped` | Connections the hub removed, by reason. |
-| `hub_connects_rejected` | Connects refused before the upgrade, by reason (`host`, `origin`, `rate_limited`, `capacity`, `hub_stopped`). |
+| `hub_connects_rejected` | Connects refused, before the upgrade or with a close frame, by reason (`host`, `origin`, `rate_limited`, `capacity`, `hub_stopped`). |
 | `hub_control_commands` | Control commands processed, by command. |
 | `hub_control_command_duration` | Processing time of a control command in the loop. |
 | `hub_control_command_queue_delay` | Time a control command waited before the loop picked it up. |
@@ -446,7 +452,7 @@ A *control command* is the hub's own input (connect, disconnect, registry change
 | `services/builder/src/services/hub/tasks/stream_dispatcher.rs` | Subscribes to `Hub` and `Stream` topics, applies stream subscription events, purges ended workers and drains the registry on shutdown. |
 | `services/builder/src/services/command_stream/stream_egress.rs` | `StreamEgress`: worker-to-connection delivery. |
 | `client/web/src/engine/net/stream-hub.ts` | `StreamListener.disconnected(stopped?)`, `HubStopReason`. |
-| `client/web/src/engine/net/websocket-stream-hub.ts` | Development reconnecting socket; deterministic exponential reconnect delay and stream subscription routing. |
+| `client/web/src/standalone/websocket-stream-hub.ts` | Development reconnecting socket; deterministic exponential reconnect delay and stream subscription routing. |
 | `client/web/src/experiments/pixel-map/index.ts` | Pixel-map stream subscription, live-state gating, and fixed-delay resubscribe after desync. |
 | `crates/shine-game/src/replica/client_stream.rs` | Client replica state, pending commands, sync/recovery, checkpoint verification and nack behavior. |
 | `services/builder/src/repositories/hub_registry/hub_connections.rs` | `HubConnections` trait — cross-instance connection contract. |

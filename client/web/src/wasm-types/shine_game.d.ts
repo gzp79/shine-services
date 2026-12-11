@@ -165,6 +165,10 @@ export class PixelMapStream {
      */
     colors(): Uint8Array;
     /**
+     * How many pending paints syncs have dropped since the start: they are not sent again.
+     */
+    dropped_count(): number;
+    /**
      * Reacts to a text frame of the server; returns the frames to send back.
      */
     handle_message(text: string): string[];
@@ -360,6 +364,7 @@ export interface InitOutput {
     readonly innercells_vertices: (a: number) => any;
     readonly memory_info: () => any;
     readonly pixelmapstream_colors: (a: number) => [number, number];
+    readonly pixelmapstream_dropped_count: (a: number) => number;
     readonly pixelmapstream_handle_message: (a: number, b: number, c: number) => [number, number];
     readonly pixelmapstream_height: (a: number) => number;
     readonly pixelmapstream_new: (a: number, b: number, c: number, d: number) => [number, number, number];
