@@ -17,6 +17,7 @@ export type PointerEventType =
     | 'pointermove'
     | 'pointerup'
     | 'pointercancel'
+    | 'pointerenter'
     | 'pointerleave'
     | 'lostpointercapture';
 

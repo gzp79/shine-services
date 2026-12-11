@@ -74,7 +74,6 @@ class TouchGestureDetector extends DetectorBase {
     }
 
     private abort(): void {
-        if (this.pointerId === null) return;
         this.press.cancel();
         this.release();
     }

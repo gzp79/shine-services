@@ -2,6 +2,8 @@ import { DetectorBase, type DetectorDefinition, type DetectorHost, detectorDefin
 import type { Point } from '../types';
 
 export type HoverOutputs = {
+    // The pointer position relative to the container, where it entered
+    enter: Point;
     // The pointer position relative to the container
     at: Point;
     leave: void;
@@ -12,10 +14,18 @@ class HoverDetector extends DetectorBase {
         super();
     }
 
+    pointerenter(ev: PointerEvent): void {
+        this.report('enter', ev);
+    }
+
     pointermove(ev: PointerEvent): void {
+        this.report('at', ev);
+    }
+
+    private report(output: 'enter' | 'at', ev: PointerEvent): void {
         if (ev.pointerType === 'touch' || !this.claimFor('hover').permits()) return;
         const rect = this.host.container.getBoundingClientRect();
-        this.emit('at', { x: ev.clientX - rect.left, y: ev.clientY - rect.top });
+        this.emit(output, { x: ev.clientX - rect.left, y: ev.clientY - rect.top });
     }
 
     pointerleave(ev: PointerEvent): void {
@@ -39,7 +49,7 @@ export function hover(): DetectorDefinition<HoverOutputs> {
     return detectorDefinition<HoverOutputs>(
         'hover',
         'hover',
-        { at: { claim: 'hover' }, leave: {} },
+        { enter: { claim: 'hover' }, at: { claim: 'hover' }, leave: {} },
         (host) => new HoverDetector(host)
     );
 }

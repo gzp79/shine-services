@@ -30,6 +30,7 @@ export const desktopSchema = schema<InputState>('desktop')
         (s) => s.actions.zoomBy,
         (delta) => delta * InputConst.ZOOM_SENSITIVITY
     )
+    .map(input.hover.enter, (s) => s.actions.pointerAt)
     .map(input.hover.at, (s) => s.actions.pointerAt)
     .map(input.hover.leave, (s) => s.actions.pointerLeave)
     .exclusiveGroup('move', [wasd, input.pointer.left.tap, input.pointer.left.drag])

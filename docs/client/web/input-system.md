@@ -242,6 +242,9 @@ The catalog is small and explicit; apps import `input` and never write ids. Each
 | Source / signal | Value | Detector |
 |---|---|---|
 | `pointer.left / right / middle` `.tap`, `.longTap` | `Point` | `PointerGesture(button)` |
+| `pointer.*` `.tapConfirmed` | `Point`; a tap that no second tap followed within the double tap window (300 ms), so it comes late | same |
+| `pointer.*` `.doubleTap` | `Point` (the second tap); two taps within the window and 30 px, after the `tap` of the second | same |
+| `pointer.*` `.held` | `Point` (press start); fires once when the hold time elapses on an unmoved press, before the outcome is decided | same |
 | `pointer.*` `.drag.start`, `.drag.end`, `.longDrag.start`, `.longDrag.end` | `Point` | same |
 | `pointer.*` `.drag.delta`, `.longDrag.delta` | `Point` (cur minus prev) | same |
 | `pointer.*` `.drag.move`, `.longDrag.move` | `DragStep` (start, prev, cur) | same |
@@ -250,7 +253,7 @@ The catalog is small and explicit; apps import `input` and never write ids. Each
 | `pointer.stroke.capture`, `touch.stroke.capture` | `boolean` (capture mode on or off) | `Stroke(source, toggle key)` |
 | `pointer.stroke.draw.move / .end`, `touch.stroke.draw.move / .end` | `Float32Array`, interleaved `x, y` in -1 to 1 of the container, y up | same |
 | `wheel.delta` / `wheel.scroll` | `number` in pixels / `{ delta, at }` | `Wheel` |
-| `hover.at` / `.leave` | `Point` relative to the container / `void` | `Hover` |
+| `hover.enter` / `.at` / `.leave` | `Point` relative to the container / `Point` / `void` | `Hover` |
 | `keys.axis2d(keys)` / `keys.axis1d(keys)` | `Point` (at most unit length) / `number` in -1 to 1 | `KeyAxis` |
 | `keys.hold(key)` | `boolean` | `KeyHold` |
 | `gamepad.leftStick / rightStick` | `Point` (up is positive y, dead zone applied) | `Gamepad` |

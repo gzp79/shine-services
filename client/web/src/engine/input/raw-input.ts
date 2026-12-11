@@ -11,6 +11,7 @@ const routes: Record<RawEventType, Route> = {
     pointermove: { target: 'container', call: (d, ev) => d.pointermove?.(ev as PointerEvent) },
     pointerup: { target: 'container', call: (d, ev) => d.pointerup?.(ev as PointerEvent) },
     pointercancel: { target: 'container', call: (d, ev) => d.pointercancel?.(ev as PointerEvent) },
+    pointerenter: { target: 'container', call: (d, ev) => d.pointerenter?.(ev as PointerEvent) },
     pointerleave: { target: 'container', call: (d, ev) => d.pointerleave?.(ev as PointerEvent) },
     wheel: { target: 'container', call: (d, ev) => d.wheel?.(ev as WheelEvent) },
     keydown: { target: 'window', call: (d, ev) => d.keydown?.(ev as KeyboardEvent) },

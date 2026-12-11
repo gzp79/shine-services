@@ -6,6 +6,7 @@ export interface RawHandlers {
     pointermove?(ev: PointerEvent): void;
     pointerup?(ev: PointerEvent): void;
     pointercancel?(ev: PointerEvent): void;
+    pointerenter?(ev: PointerEvent): void;
     pointerleave?(ev: PointerEvent): void;
     wheel?(ev: WheelEvent): void;
     keydown?(ev: KeyboardEvent): void;
@@ -18,6 +19,7 @@ export const rawEventTypes = [
     'pointermove',
     'pointerup',
     'pointercancel',
+    'pointerenter',
     'pointerleave',
     'wheel',
     'keydown',

@@ -63,7 +63,10 @@ type Press = typeof input.pointer.left;
 
 function mapPress(builder: SchemaBuilder<Probe>, name: string, press: Press): SchemaBuilder<Probe> {
     return builder
+        .map(press.held, (s) => s.log(`${name}.held`))
         .map(press.tap, (s) => s.log(`${name}.tap`))
+        .map(press.tapConfirmed, (s) => s.log(`${name}.tapConfirmed`))
+        .map(press.doubleTap, (s) => s.log(`${name}.doubleTap`))
         .map(press.longTap, (s) => s.log(`${name}.longTap`))
         .map(press.drag.start, (s) => s.log(`${name}.drag.start`))
         .map(press.drag.move, (s) => s.log(`${name}.drag.move`))
@@ -86,6 +89,7 @@ const desktop = (() => {
         .map(input.keys.axis1d({ negative: 'r', positive: 'f' }), (s) => s.log('r/f'))
         .map(input.wheel.delta, (s) => s.log('wheel.delta'))
         .map(input.wheel.scroll, (s) => s.log('wheel.scroll'))
+        .map(input.hover.enter, (s) => s.log('hover.enter'))
         .map(input.hover.at, (s) => s.log('hover.at'))
         .map(input.hover.leave, (s) => s.log('hover.leave'))
         .map(input.pointer.stroke.capture, (s) => s.log('stroke.capture'))
@@ -101,7 +105,7 @@ const desktop = (() => {
     mapPress(builder, 'middle', input.pointer.middle);
     mapPress(builder, 'right', input.pointer.right);
     return builder
-        .exclusiveGroup('stroke', [input.pointer.stroke.draw, left.tap, left.longTap, left.drag, left.longDrag])
+        .exclusiveGroup('stroke', [input.pointer.stroke.draw, left.tap, left.tapConfirmed, left.doubleTap, left.longTap, left.drag, left.longDrag])
         .exclusiveGroup('hover', [left.longDrag, input.hover.at])
         .build();
 })();
@@ -121,6 +125,8 @@ const touch = (() => {
             input.touch.stroke.draw,
             input.touch.pinch,
             finger.tap,
+            finger.tapConfirmed,
+            finger.doubleTap,
             finger.longTap,
             finger.drag,
             finger.longDrag

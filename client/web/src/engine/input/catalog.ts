@@ -14,10 +14,14 @@ import { signal, source } from './source';
 // Everything an app can map. The detector definitions behind it are shared, so every schema that names
 // `input.pointer.left.drag` runs on the same detector.
 
-// A press: a tap, a long tap and the two drags. The outputs of a drag run under one claim.
+// A press: a tap, a long tap and the two drags. The outputs of a drag run under one claim. `held` fires
+// when the hold time elapses, before the press is decided.
 function press(detector: DetectorDefinition<PressOutputs>) {
     return {
+        held: source(signal(detector, 'held')),
         tap: source(signal(detector, 'tap')),
+        tapConfirmed: source(signal(detector, 'tapConfirmed')),
+        doubleTap: source(signal(detector, 'doubleTap')),
         longTap: source(signal(detector, 'longTap')),
         drag: source({
             start: signal(detector, 'drag.start'),
@@ -81,6 +85,7 @@ export const input = {
     },
     wheel: source({ delta: signal(wheelDefinition, 'delta'), scroll: signal(wheelDefinition, 'scroll') }),
     hover: {
+        enter: source(signal(hoverDefinition, 'enter')),
         at: source(signal(hoverDefinition, 'at')),
         leave: source(signal(hoverDefinition, 'leave'))
     },
