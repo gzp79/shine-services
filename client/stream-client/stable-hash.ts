@@ -16,7 +16,7 @@ export class StableHasher {
     private low = OFFSET_LOW;
 
     write(bytes: ArrayLike<number>): void {
-        for (let i = 0; i < bytes.length; i++) this.mix(bytes[i]);
+        for (let i = 0; i < bytes.length; i++) this.mix(bytes[i] ?? 0);
     }
 
     writeU8(value: number): void {

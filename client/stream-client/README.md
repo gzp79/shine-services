@@ -16,6 +16,8 @@ Wire protocol and server behavior: `docs/services/builder/command-stream.md` and
 
 A consumer only knows the `StreamHub` interface, so it works with any host. A host only creates a `StreamConnection`.
 
+`StreamHub.reconnect()` (also `StreamSession.reconnect()`) drops the connection and connects again through the normal backoff, so every stream syncs afresh.
+
 ## Consumer: use one stream
 
 Take a `StreamHub` (the host hands it to you), and wrap your stream's state in a `StreamReplica`:
@@ -53,7 +55,10 @@ session.end(); // leave the stream
 What the session does for you:
 
 - Tracks the connection (`session.status.connection`: `connecting`, `syncing`, `live`, `reconnecting`, `replaced`, `closed`).
-- Subscribes again on every reconnect, and after 5 s while your replica reports `desynced` (`retryDelayMs`).
+- Subscribes again on every reconnect, and after 5 s while your replica reports `desynced` (`retryDelayMs`). A replica that
+  detects a divergence (checkpoint mismatch) becomes `desynced`, so only its own stream resyncs.
+- Reconnects when the replica is still `waiting` `waitLiveTimeoutMs` (10 s) after subscribing: a lost subscribe or reply
+  leaves no trace, so the connection is renewed rather than asked again.
 - Tells whether the stream can be edited now: `session.canEdit` (connected, live and the replica is `live`). Check it
   before applying a local edit.
 - Gives a user-facing text: `session.statusText` (or `streamStatusText(connection, stream, retryInMs)`).

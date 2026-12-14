@@ -1,10 +1,11 @@
+use super::*;
 use crate::{
     models::{messages::StreamMessage, CommandStreamError},
     repositories::{
         command_inbox::{redis::RedisCommandInboxDb, CommandInboxDb, InboxBatch, InboxId, InboxWake},
         command_log::{pg::PgCommandLogDb, CommandLogDb, ConsistencyReport, StoredCommand, StoredSnapshot, StreamHead},
     },
-    services::command_stream::{InboxConfig, LogConfig, StreamConfig, StreamLogService, StreamWorker},
+    services::command_stream::{InboxConfig, LogConfig, OrphanHandler, StreamConfig, StreamLogService, StreamWorker},
     testing::{
         command_stream::{ChatLog, TestEgress, TestInbox, TestLog, TestStreamId},
         TestMessage,
@@ -19,8 +20,26 @@ use std::{
     },
     time::Duration,
 };
-use tokio::time::{sleep, timeout};
+use tokio::{
+    sync::mpsc,
+    time::{sleep, timeout},
+};
 use uuid::Uuid;
+
+/// The workers of these tests end while somebody is subscribed or nobody ever was, so none has an orphan.
+struct NoOrphans;
+
+impl OrphanHandler for NoOrphans {
+    fn handle_orphans(&self, stream_id: &StreamId, _connections: Vec<Uuid>) {
+        unreachable!("[{stream_id}] the worker of this test has no orphans");
+    }
+}
+
+impl NoOrphans {
+    fn new() -> Arc<Self> {
+        Arc::new(NoOrphans)
+    }
+}
 
 const WAIT_TIMEOUT: Duration = Duration::from_secs(5);
 
@@ -58,6 +77,7 @@ impl Harness {
             self.egress.clone(),
             stream.clone(),
             config,
+            NoOrphans::new(),
         )
     }
 
@@ -500,7 +520,14 @@ async fn a_stream_that_fails_is_given_up_and_its_subscribers_are_told() {
         ..StreamConfig::test_default()
     };
     let service = StreamLogService::new(flaky.clone(), h.log.db.clone(), config.clone());
-    let worker = StreamWorker::start::<ChatState, _, _, _>(service, flaky, h.egress.clone(), id.clone(), config);
+    let worker = StreamWorker::start::<ChatState, _, _, _>(
+        service,
+        flaky,
+        h.egress.clone(),
+        id.clone(),
+        config,
+        NoOrphans::new(),
+    );
     let connection = h.subscribe(&worker).await;
 
     fail.store(usize::MAX, Ordering::Relaxed);
@@ -523,7 +550,14 @@ async fn a_subscriber_is_told_to_retry_without_a_sync_when_the_inbox_read_fails(
     };
     let config = StreamConfig::test_default();
     let service = StreamLogService::new(flaky.clone(), h.log.db.clone(), config.clone());
-    let worker = StreamWorker::start::<ChatState, _, _, _>(service, flaky, h.egress.clone(), id.clone(), config);
+    let worker = StreamWorker::start::<ChatState, _, _, _>(
+        service,
+        flaky,
+        h.egress.clone(),
+        id.clone(),
+        config,
+        NoOrphans::new(),
+    );
     h.subscribe(&worker).await;
     fail.store(usize::MAX, Ordering::Relaxed);
     let connection = Uuid::new_v4();
@@ -547,7 +581,14 @@ async fn an_inbox_that_fails_for_a_moment_does_not_end_the_stream() {
     };
     let config = StreamConfig::test_default();
     let service = StreamLogService::new(flaky.clone(), h.log.db.clone(), config.clone());
-    let worker = StreamWorker::start::<ChatState, _, _, _>(service, flaky, h.egress.clone(), id.clone(), config);
+    let worker = StreamWorker::start::<ChatState, _, _, _>(
+        service,
+        flaky,
+        h.egress.clone(),
+        id.clone(),
+        config,
+        NoOrphans::new(),
+    );
     let connection = h.subscribe(&worker).await;
 
     fail.store(3, Ordering::Relaxed);
@@ -577,7 +618,14 @@ async fn reads_until_given_up(h: &Harness, max_retries: u32) -> usize {
         ..StreamConfig::test_default()
     };
     let service = StreamLogService::new(flaky.clone(), h.log.db.clone(), config.clone());
-    let worker = StreamWorker::start::<ChatState, _, _, _>(service, flaky, h.egress.clone(), id.clone(), config);
+    let worker = StreamWorker::start::<ChatState, _, _, _>(
+        service,
+        flaky,
+        h.egress.clone(),
+        id.clone(),
+        config,
+        NoOrphans::new(),
+    );
     h.subscribe(&worker).await;
     fail.store(usize::MAX, Ordering::Relaxed);
     let connection = Uuid::new_v4();
@@ -746,6 +794,7 @@ impl Harness {
             self.egress.clone(),
             stream.clone(),
             config,
+            NoOrphans::new(),
         )
     }
 }
@@ -813,5 +862,28 @@ async fn a_log_that_keeps_failing_ends_the_stream_once_the_retries_are_spent() {
         usize::MAX - log.fail_append.load(Ordering::Relaxed),
         3,
         "the first append and every retry"
+    );
+}
+
+#[test]
+async fn the_subscribes_left_in_a_closed_queue_are_the_ones_nobody_took_back() {
+    let (sender, mut receiver) = mpsc::unbounded_channel();
+    let (kept, repeated, left) = (Uuid::new_v4(), Uuid::new_v4(), Uuid::new_v4());
+    for message in [
+        Message::Subscribe(kept),
+        Message::Subscribe(repeated),
+        Message::Subscribe(left),
+        Message::Subscribe(repeated),
+        Message::Unsubscribe(left),
+        Message::Stop,
+    ] {
+        sender.send(message).ok();
+    }
+    receiver.close();
+
+    assert_eq!(take_orphans(&mut receiver), vec![kept, repeated]);
+    assert!(
+        sender.send(Message::Subscribe(Uuid::new_v4())).is_err(),
+        "a closed queue refuses subscribes"
     );
 }

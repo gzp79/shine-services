@@ -1,8 +1,8 @@
 use base64::{engine::general_purpose::STANDARD, Engine};
 use serde_json::{json, Value};
 use shine_game::replica::{
-    encode_snapshot, ClientStream, CommandEnvelope, PixelMapCommand, PixelMapState, Replica, StreamId, StreamKind,
-    StreamStatus, SubmitError, PIXEL_MAP_WIDTH,
+    encode_snapshot, ApplyResult, ClientStream, CommandEnvelope, PixelMapCommand, PixelMapState, Replica, StreamId,
+    StreamKind, StreamStatus, SubmitError, PIXEL_MAP_WIDTH,
 };
 use shine_test::test;
 use uuid::Uuid;
@@ -86,7 +86,7 @@ fn client() -> ClientStream<PixelMapState> {
 
 fn live_client(server: &Server) -> ClientStream<PixelMapState> {
     let mut client = client();
-    client.handle_message(&server.sync(None, 0));
+    client.apply_message(&server.sync(None, 0));
     assert_eq!(client.status(), StreamStatus::Live);
     client
 }
@@ -118,7 +118,7 @@ fn waiting_until_the_first_sync_then_live() {
     assert_eq!(client.status(), StreamStatus::Waiting);
     assert_eq!(client.submit(id(1), paint(0, 0, 1)), Err(SubmitError::NotLive));
 
-    client.handle_message(&server.sync(None, 0));
+    client.apply_message(&server.sync(None, 0));
 
     assert_eq!(client.status(), StreamStatus::Live);
     assert_eq!(client.version(), 1);
@@ -134,7 +134,7 @@ fn a_sync_with_a_snapshot_and_a_tail_rebuilds_the_state() {
     server.append(3, OTHER, paint(3, 3, 7));
     let mut client = client();
 
-    client.handle_message(&server.sync(Some(snapshot), 2));
+    client.apply_message(&server.sync(Some(snapshot), 2));
 
     assert_eq!(client.status(), StreamStatus::Live);
     assert_eq!(client.version(), 3);
@@ -149,10 +149,10 @@ fn a_snapshot_that_does_not_match_its_hash_leaves_the_stream_desynced() {
     snapshot["stateHash"] = json!("0000000000000001");
     let mut client = client();
 
-    let out = client.handle_message(&server.sync(Some(snapshot), 1));
+    let out = client.apply_message(&server.sync(Some(snapshot), 1));
 
     assert_eq!(client.status(), StreamStatus::Desynced);
-    assert!(out.is_empty());
+    assert_eq!(out, ApplyResult::Applied);
 }
 
 #[test]
@@ -163,7 +163,7 @@ fn a_second_sync_replaces_the_state_and_moves_the_revision() {
     let before = client.revision();
     server.append(2, OTHER, paint(2, 2, 6));
 
-    client.handle_message(&server.sync(None, 0));
+    client.apply_message(&server.sync(None, 0));
 
     assert_eq!(client.version(), 2);
     assert_ne!(client.revision(), before);
@@ -198,7 +198,7 @@ fn a_confirmed_command_clears_its_pending() {
     client.submit(id(1), paint(4, 5, 9)).unwrap();
     server.append(1, ME, paint(4, 5, 9));
 
-    client.handle_message(&server.commands(0));
+    client.apply_message(&server.commands(0));
 
     assert_eq!(client.pending_count(), 0);
     assert_eq!(client.version(), 1);
@@ -213,13 +213,13 @@ fn a_foreign_command_on_the_same_cell_does_not_hide_a_pending_one() {
     client.submit(id(1), paint(2, 2, 9)).unwrap();
     server.append(2, OTHER, paint(2, 2, 3));
 
-    client.handle_message(&server.commands(0));
+    client.apply_message(&server.commands(0));
 
     assert_eq!(at(client.confirmed(), 2, 2), 3);
     assert_eq!(at(&client.view(), 2, 2), 9);
 
     server.append(1, ME, paint(2, 2, 9));
-    client.handle_message(&server.commands(1));
+    client.apply_message(&server.commands(1));
 
     assert_eq!(client.pending_count(), 0);
     assert_eq!(at(client.confirmed(), 2, 2), 9);
@@ -232,7 +232,7 @@ fn a_nack_drops_the_pending_and_the_view_reverts() {
     client.submit(id(1), paint(4, 5, 9)).unwrap();
     let before = client.revision();
 
-    client.handle_message(&nack(1, "invalid"));
+    client.apply_message(&nack(1, "invalid"));
 
     assert_eq!(client.pending_count(), 0);
     assert_eq!(at(&client.view(), 4, 5), 0);
@@ -246,7 +246,7 @@ fn a_nack_of_an_unknown_command_changes_nothing() {
     client.submit(id(1), paint(4, 5, 9)).unwrap();
     let before = client.revision();
 
-    client.handle_message(&nack(9, "failed"));
+    client.apply_message(&nack(9, "failed"));
 
     assert_eq!(client.pending_count(), 1);
     assert_eq!(client.revision(), before);
@@ -260,12 +260,11 @@ fn nacks_for_not_being_subscribed_ask_for_one_sync_not_one_for_each_command() {
         client.submit(id(n), paint(n as u8, 0, 1)).unwrap();
     }
 
-    let out: Vec<String> = (1..=3)
-        .flat_map(|n| client.handle_message(&nack(n, "notSubscribed")))
-        .collect();
+    let out = (1..=3)
+        .filter(|n| client.apply_message(&nack(*n, "notSubscribed")) == ApplyResult::Resubscribe)
+        .count();
 
-    assert_eq!(out.len(), 1);
-    assert_eq!(frame_type(&out[0]), "streamSubscribe");
+    assert_eq!(out, 1);
     assert_eq!(client.pending_count(), 0);
 }
 
@@ -275,9 +274,9 @@ fn a_rate_limited_command_is_dropped_and_not_sent_again() {
     let mut client = live_client(&server);
     client.submit(id(1), paint(4, 5, 9)).unwrap();
 
-    let out = client.handle_message(&nack(1, "rateLimited"));
+    let out = client.apply_message(&nack(1, "rateLimited"));
 
-    assert!(out.is_empty());
+    assert_eq!(out, ApplyResult::Applied);
     assert_eq!(client.pending_count(), 0);
     assert_eq!(client.status(), StreamStatus::Live);
 }
@@ -288,10 +287,28 @@ fn a_rate_limited_subscribe_leaves_the_stream_desynced() {
     let mut client = live_client(&server);
     let failed = json!({"type": "streamSubscribeFailed", "streamId": "pixel-map:s", "reason": "rateLimited"});
 
-    let out = client.handle_message(&failed.to_string());
+    let out = client.apply_message(&failed.to_string());
 
-    assert!(out.is_empty());
+    assert_eq!(out, ApplyResult::Applied);
     assert_eq!(client.status(), StreamStatus::Desynced);
+}
+
+#[test]
+fn an_unauthorized_subscribe_is_not_retryable_until_resync() {
+    let server = Server::new();
+    let mut client = live_client(&server);
+    let failed = |reason: &str| {
+        json!({"type": "streamSubscribeFailed", "streamId": "pixel-map:s", "reason": reason}).to_string()
+    };
+
+    client.apply_message(&failed("rateLimited"));
+    assert!(client.is_retryable());
+
+    client.apply_message(&failed("unauthorized"));
+    assert!(!client.is_retryable());
+
+    client.resync();
+    assert!(client.is_retryable());
 }
 
 #[test]
@@ -300,10 +317,9 @@ fn a_nack_for_not_being_subscribed_subscribes_again() {
     let mut client = live_client(&server);
     client.submit(id(1), paint(4, 5, 9)).unwrap();
 
-    let out = client.handle_message(&nack(1, "notSubscribed"));
+    let out = client.apply_message(&nack(1, "notSubscribed"));
 
-    assert_eq!(out.len(), 1);
-    assert_eq!(frame_type(&out[0]), "streamSubscribe");
+    assert_eq!(out, ApplyResult::Resubscribe);
     assert_eq!(client.status(), StreamStatus::Waiting);
 }
 
@@ -316,9 +332,9 @@ fn a_sync_drops_the_pending_commands_it_does_not_contain_and_counts_them() {
     client.submit(id(3), paint(3, 3, 3)).unwrap();
     server.append(1, ME, paint(1, 1, 1));
 
-    let out = client.handle_message(&server.sync(None, 0));
+    let out = client.apply_message(&server.sync(None, 0));
 
-    assert!(out.is_empty());
+    assert_eq!(out, ApplyResult::Applied);
     assert_eq!(client.pending_count(), 0);
     assert_eq!(client.dropped_count(), 2);
     assert_eq!(at(&client.view(), 1, 1), 1);
@@ -332,14 +348,14 @@ fn a_reset_waits_for_the_next_sync_and_keeps_the_view() {
     let mut client = live_client(&server);
     client.submit(id(1), paint(2, 2, 6)).unwrap();
 
-    client.handle_message(&json!({"type": "streamReset", "streamId": "pixel-map:s"}).to_string());
+    client.apply_message(&json!({"type": "streamReset", "streamId": "pixel-map:s"}).to_string());
 
     assert_eq!(client.status(), StreamStatus::Waiting);
     assert_eq!(at(&client.view(), 1, 1), 5);
     assert_eq!(at(&client.view(), 2, 2), 6);
     assert_eq!(client.submit(id(2), paint(0, 0, 1)), Err(SubmitError::NotLive));
 
-    client.handle_message(&server.sync(None, 0));
+    client.apply_message(&server.sync(None, 0));
     assert_eq!(client.status(), StreamStatus::Live);
 }
 
@@ -349,15 +365,15 @@ fn desynced_stops_submits_and_the_next_sync_drops_the_pending() {
     let mut client = live_client(&server);
     client.submit(id(1), paint(2, 2, 6)).unwrap();
 
-    client.handle_message(&json!({"type": "streamDesynced", "streamId": "pixel-map:s"}).to_string());
+    client.apply_message(&json!({"type": "streamDesynced", "streamId": "pixel-map:s"}).to_string());
 
     assert_eq!(client.status(), StreamStatus::Desynced);
     assert_eq!(client.submit(id(2), paint(0, 0, 1)), Err(SubmitError::NotLive));
     assert_eq!(client.pending_count(), 1);
 
-    let out = client.handle_message(&server.sync(None, 0));
+    let out = client.apply_message(&server.sync(None, 0));
     assert_eq!(client.status(), StreamStatus::Live);
-    assert!(out.is_empty());
+    assert_eq!(out, ApplyResult::Applied);
     assert_eq!(client.pending_count(), 0);
     assert_eq!(client.dropped_count(), 1);
 }
@@ -366,7 +382,7 @@ fn desynced_stops_submits_and_the_next_sync_drops_the_pending() {
 fn a_subscribe_failure_leaves_the_stream_desynced() {
     let mut client = client();
 
-    client.handle_message(
+    client.apply_message(
         &json!({"type": "streamSubscribeFailed", "streamId": "pixel-map:s", "reason": "kindMismatch"}).to_string(),
     );
 
@@ -378,12 +394,12 @@ fn a_matching_checkpoint_is_silent() {
     let mut server = Server::new();
     let mut client = live_client(&server);
     server.append(1, OTHER, paint(1, 1, 5));
-    client.handle_message(&server.commands(0));
+    client.apply_message(&server.commands(0));
     let before = client.revision();
 
-    let out = client.handle_message(&server.checkpoint());
+    let result = client.apply_message(&server.checkpoint());
 
-    assert!(out.is_empty());
+    assert_eq!(result, ApplyResult::Applied);
     assert_eq!(client.status(), StreamStatus::Live);
     assert_eq!(client.revision(), before);
 }
@@ -395,15 +411,14 @@ fn a_checkpoint_behind_the_client_is_still_checked() {
     server.append(1, OTHER, paint(1, 1, 5));
     let checkpoint = server.checkpoint();
     server.append(2, OTHER, paint(2, 2, 6));
-    client.handle_message(&server.commands(0));
+    client.apply_message(&server.commands(0));
     let mut bad: Value = serde_json::from_str(&checkpoint).unwrap();
     bad["stateHash"] = json!("0000000000000001");
 
-    let out = client.handle_message(&bad.to_string());
+    let result = client.apply_message(&bad.to_string());
 
-    assert_eq!(out.len(), 1);
-    assert_eq!(frame_type(&out[0]), "streamSubscribe");
-    assert_eq!(client.status(), StreamStatus::Waiting);
+    assert_eq!(result, ApplyResult::Diverged);
+    assert_eq!(client.status(), StreamStatus::Desynced);
 }
 
 #[test]
@@ -412,9 +427,9 @@ fn a_checkpoint_of_a_version_the_client_does_not_know_is_ignored() {
     let mut client = live_client(&server);
     server.append(1, OTHER, paint(1, 1, 5));
 
-    let out = client.handle_message(&server.checkpoint());
+    let result = client.apply_message(&server.checkpoint());
 
-    assert!(out.is_empty());
+    assert_eq!(result, ApplyResult::Applied);
     assert_eq!(client.status(), StreamStatus::Live);
 }
 
@@ -425,10 +440,9 @@ fn a_gap_in_the_commands_subscribes_again_instead_of_applying() {
     server.append(2, OTHER, paint(2, 2, 6));
     let mut client = live_client(&Server::new());
 
-    let out = client.handle_message(&server.commands(1));
+    let out = client.apply_message(&server.commands(1));
 
-    assert_eq!(out.len(), 1);
-    assert_eq!(frame_type(&out[0]), "streamSubscribe");
+    assert_eq!(out, ApplyResult::Resubscribe);
     assert_eq!(client.status(), StreamStatus::Waiting);
     assert_eq!(client.version(), 0);
 }
@@ -440,9 +454,9 @@ fn repeated_commands_are_skipped() {
     let mut client = live_client(&server);
     let before = client.revision();
 
-    let out = client.handle_message(&server.commands(0));
+    let out = client.apply_message(&server.commands(0));
 
-    assert!(out.is_empty());
+    assert_eq!(out, ApplyResult::Applied);
     assert_eq!(client.status(), StreamStatus::Live);
     assert_eq!(client.revision(), before);
 }
@@ -460,7 +474,7 @@ fn garbage_and_foreign_streams_are_ignored() {
         json!({"type": "streamReset", "streamId": "pixel-map:other"}).to_string(),
         json!({"type": "streamCommands", "streamId": "not-a-stream-id", "commands": []}).to_string(),
     ] {
-        assert!(client.handle_message(&text).is_empty());
+        assert_eq!(client.apply_message(&text), ApplyResult::Applied);
     }
 
     assert_eq!(client.status(), StreamStatus::Live);
@@ -494,10 +508,10 @@ fn a_resync_waits_for_a_new_sync_and_keeps_the_view_and_the_pending_until_it_arr
     assert_eq!(at(&client.view(), 1, 1), 5);
     assert_eq!(client.pending_count(), 1);
 
-    let out = client.handle_message(&server.sync(None, 0));
+    let out = client.apply_message(&server.sync(None, 0));
 
     assert_eq!(client.status(), StreamStatus::Live);
-    assert!(out.is_empty());
+    assert_eq!(out, ApplyResult::Applied);
     assert_eq!(client.pending_count(), 0);
     assert_eq!(client.dropped_count(), 1);
 }

@@ -6,8 +6,9 @@ use base64::{engine::general_purpose::STANDARD, Engine};
 use std::collections::VecDeque;
 use uuid::Uuid;
 
-/// How many applied versions keep their state hash, to check the checkpoints of the server against.
-const HASH_HISTORY: usize = 256;
+/// How many applied versions keep their state hash, to check the checkpoints of the server against. A checkpoint
+/// can lag the log by the server's pending limit (512 by default), so the history must be longer than that.
+const HASH_HISTORY: usize = 1024;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum StreamStatus {
@@ -25,6 +26,17 @@ pub enum SubmitError {
     NotLive,
 }
 
+/// What the host has to do after the stream applied a frame of the server.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ApplyResult {
+    /// The frame was applied.
+    Applied,
+    /// The stream lost track of the server's log and needs to resubscribe.
+    Resubscribe,
+    /// A checkpoint contradicted the state, the stream is `Desynced`.
+    Diverged,
+}
+
 struct Pending<C> {
     command_id: Uuid,
     command: C,
@@ -40,6 +52,7 @@ pub struct ClientStream<S: ReplayState> {
     /// `(version, state hash)` of the latest applied versions.
     hashes: VecDeque<(i64, u64)>,
     status: StreamStatus,
+    denied: bool,
     revision: u32,
     dropped: u64,
 }
@@ -57,6 +70,7 @@ impl<S: ReplayState> ClientStream<S> {
             pending: Vec::new(),
             hashes: VecDeque::new(),
             status: StreamStatus::Waiting,
+            denied: false,
             revision: 0,
             dropped: 0,
         }
@@ -64,6 +78,11 @@ impl<S: ReplayState> ClientStream<S> {
 
     pub fn status(&self) -> StreamStatus {
         self.status
+    }
+
+    /// False when subscribing again cannot help: the server refused the stream as unauthorized.
+    pub fn is_retryable(&self) -> bool {
+        !self.denied
     }
 
     /// The version of the confirmed state.
@@ -122,6 +141,7 @@ impl<S: ReplayState> ClientStream<S> {
     /// the pending commands that it does not list are dropped. Returns the frame to send.
     pub fn resync(&mut self) -> String {
         self.status = StreamStatus::Waiting;
+        self.denied = false;
         self.subscribe_frame()
     }
 
@@ -137,12 +157,29 @@ impl<S: ReplayState> ClientStream<S> {
         Ok(message)
     }
 
-    /// Reacts to a frame of the server and returns the frames to send back. Frames that are not
+    /// Applies a frame of the server and tells the host what to do next. Frames that are not
     /// understood or belong to another stream are ignored.
-    pub fn handle_message(&mut self, text: &str) -> Vec<String> {
+    pub fn apply_message(&mut self, text: &str) -> ApplyResult {
         let Some(message) = parse_server_message(text) else {
-            return Vec::new();
+            return ApplyResult::Applied;
         };
+        if let ServerMessage::StreamCheckpoint { stream_id, version, state_hash } = &message {
+            if self.is_mine(stream_id) {
+                return if self.on_checkpoint(*version, state_hash) {
+                    ApplyResult::Diverged
+                } else {
+                    ApplyResult::Applied
+                };
+            }
+        }
+        if self.handle_stream_message(message) {
+            ApplyResult::Resubscribe
+        } else {
+            ApplyResult::Applied
+        }
+    }
+
+    fn handle_stream_message(&mut self, message: ServerMessage) -> bool {
         match message {
             ServerMessage::StreamSync { stream_id, snapshot, commands } if self.is_mine(&stream_id) => {
                 self.on_sync(snapshot, commands)
@@ -150,23 +187,23 @@ impl<S: ReplayState> ClientStream<S> {
             ServerMessage::StreamCommands { stream_id, commands } if self.is_mine(&stream_id) => {
                 self.on_commands(commands)
             }
-            ServerMessage::StreamCheckpoint { stream_id, version, state_hash } if self.is_mine(&stream_id) => {
-                self.on_checkpoint(version, &state_hash)
-            }
             ServerMessage::StreamReset { stream_id } if self.is_mine(&stream_id) => {
                 self.status = StreamStatus::Waiting;
-                Vec::new()
+                false
             }
-            ServerMessage::StreamDesynced { stream_id } | ServerMessage::StreamSubscribeFailed { stream_id, .. }
-                if self.is_mine(&stream_id) =>
-            {
+            ServerMessage::StreamDesynced { stream_id } if self.is_mine(&stream_id) => {
                 self.status = StreamStatus::Desynced;
-                Vec::new()
+                false
+            }
+            ServerMessage::StreamSubscribeFailed { stream_id, reason } if self.is_mine(&stream_id) => {
+                self.status = StreamStatus::Desynced;
+                self.denied = reason == "unauthorized";
+                false
             }
             ServerMessage::StreamNack { stream_id, command_id, reason } if self.is_mine(&stream_id) => {
                 self.on_nack(command_id, &reason)
             }
-            _ => Vec::new(),
+            _ => false,
         }
     }
 
@@ -174,18 +211,18 @@ impl<S: ReplayState> ClientStream<S> {
         StreamId::parse(stream_id).is_ok_and(|id| id == self.stream_id)
     }
 
-    /// The server's state cannot be followed: ask for a new one.
-    fn resubscribe(&mut self) -> Vec<String> {
+    /// The server's state cannot be followed: wait for a new one. Returns true, the host asks for it.
+    fn resubscribe(&mut self) -> bool {
         self.status = StreamStatus::Waiting;
-        vec![self.subscribe_frame()]
+        true
     }
 
-    fn on_sync(&mut self, snapshot: Option<crate::replica::WireSnapshot>, commands: Vec<WireCommand>) -> Vec<String> {
+    fn on_sync(&mut self, snapshot: Option<crate::replica::WireSnapshot>, commands: Vec<WireCommand>) -> bool {
         let mut replica = Replica::new();
         if let Some(snapshot) = snapshot {
             let Some(restored) = restore::<S>(&snapshot) else {
                 self.status = StreamStatus::Desynced;
-                return Vec::new();
+                return false;
             };
             replica = restored;
         }
@@ -194,7 +231,7 @@ impl<S: ReplayState> ClientStream<S> {
         for wire in &commands {
             if !apply_wire(&mut replica, &mut hashes, wire) {
                 self.status = StreamStatus::Desynced;
-                return Vec::new();
+                return false;
             }
         }
 
@@ -207,13 +244,14 @@ impl<S: ReplayState> ClientStream<S> {
         self.dropped += self.pending.len() as u64;
         self.pending.clear();
         self.status = StreamStatus::Live;
+        self.denied = false;
         self.revision = self.revision.wrapping_add(1);
-        Vec::new()
+        false
     }
 
-    fn on_commands(&mut self, commands: Vec<WireCommand>) -> Vec<String> {
+    fn on_commands(&mut self, commands: Vec<WireCommand>) -> bool {
         if self.status != StreamStatus::Live {
-            return Vec::new();
+            return false;
         }
         if commands
             .first()
@@ -235,12 +273,13 @@ impl<S: ReplayState> ClientStream<S> {
         if changed {
             self.revision = self.revision.wrapping_add(1);
         }
-        Vec::new()
+        false
     }
 
-    fn on_checkpoint(&mut self, version: i64, state_hash: &str) -> Vec<String> {
+    /// True when the checkpoint contradicts the state; the stream is then desynced until it is synced again.
+    fn on_checkpoint(&mut self, version: i64, state_hash: &str) -> bool {
         if self.status != StreamStatus::Live {
-            return Vec::new();
+            return false;
         }
         let ours = self
             .hashes
@@ -249,14 +288,17 @@ impl<S: ReplayState> ClientStream<S> {
             .map(|(_, hash)| *hash);
         match (ours, parse_hash(state_hash)) {
             (Some(ours), Some(theirs)) if ours != theirs => {
+                tracing::warn!(version, "checkpoint hash differs from the state, resync needed");
+                tracing::trace!(version, ours, theirs, "checkpoint hash mismatch");
                 self.revision = self.revision.wrapping_add(1);
-                self.resubscribe()
+                self.status = StreamStatus::Desynced;
+                true
             }
-            _ => Vec::new(),
+            _ => false,
         }
     }
 
-    fn on_nack(&mut self, command_id: Uuid, reason: &str) -> Vec<String> {
+    fn on_nack(&mut self, command_id: Uuid, reason: &str) -> bool {
         let before = self.pending.len();
         self.pending.retain(|pending| pending.command_id != command_id);
         if self.pending.len() != before {
@@ -267,7 +309,7 @@ impl<S: ReplayState> ClientStream<S> {
         if reason == "notSubscribed" && self.status != StreamStatus::Waiting {
             return self.resubscribe();
         }
-        Vec::new()
+        false
     }
 }
 

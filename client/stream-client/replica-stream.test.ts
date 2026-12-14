@@ -10,8 +10,19 @@ const textDecoder = new TextDecoder('utf-8', { fatal: true });
 
 const spec: ReplayState<Lines, string> = {
     initial: () => ({ lines: [] }),
-    apply: (state, header: CommandHeader, command) =>
-        command === 'noop' ? state : { lines: [...state.lines, `${header.userId}:${command}`] },
+    apply: (state, header: CommandHeader, command) => {
+        if (command === 'noop' || command === 'reject') return state;
+        if (command.startsWith('add:')) return { lines: [...state.lines, `${header.userId}:${command.slice(4)}`] };
+        const replace = /^replace:(\d+):(.*)$/.exec(command);
+        if (replace) {
+            const lines = [...state.lines];
+            lines[Number(replace[1])] = `${header.userId}:${replace[2]}`;
+            return { lines };
+        }
+        const remove = /^remove:(\d+)$/.exec(command);
+        if (remove) return { lines: state.lines.filter((_, index) => index !== Number(remove[1])) };
+        return { lines: [...state.lines, `${header.userId}:${command}`] };
+    },
     hashState: (state, hasher) => {
         hasher.writeU64(state.lines.length);
         for (const line of state.lines) hasher.writeStr(line);
@@ -85,13 +96,18 @@ class Server {
 }
 
 describe('ReplicaStream', () => {
-    let transport: { subscribe: ReturnType<typeof vi.fn>; sendCommand: ReturnType<typeof vi.fn> };
+    let transport: {
+        subscribe: ReturnType<typeof vi.fn>;
+        sendCommand: ReturnType<typeof vi.fn>;
+    };
+    let diverged: number[];
     let ids: number;
 
     function replica(): ReplicaStream<Lines, string> {
         return new ReplicaStream(spec, {
             userId: ME,
             transport: transport as unknown as ReplicaTransport,
+            onDiverged: (version) => diverged.push(version),
             newCommandId: () => `cmd-${++ids}`
         });
     }
@@ -104,6 +120,7 @@ describe('ReplicaStream', () => {
 
     beforeEach(() => {
         ids = 0;
+        diverged = [];
         transport = {
             subscribe: vi.fn(() => Promise.resolve()),
             sendCommand: vi.fn(() => true)
@@ -172,6 +189,69 @@ describe('ReplicaStream', () => {
 
         stream.handle(server.sync());
         expect(stream.revision).not.toBe(first);
+    });
+
+    it('emits each accepted live command with its header and decoded command', () => {
+        const server = new Server();
+        const stream = live(server);
+        const received: { header: CommandHeader; command: string }[] = [];
+        const unsubscribe = stream.onCommands((header, command) => received.push({ header, command }));
+
+        server.append('add-id', OTHER, 'add:first');
+        server.append('replace-id', ME, 'replace:0:updated');
+        server.append('remove-id', OTHER, 'remove:0');
+        stream.handle(server.commands(0));
+
+        expect(received).toEqual([
+            { header: { version: 1, commandId: 'add-id', userId: OTHER }, command: 'add:first' },
+            { header: { version: 2, commandId: 'replace-id', userId: ME }, command: 'replace:0:updated' },
+            { header: { version: 3, commandId: 'remove-id', userId: OTHER }, command: 'remove:0' }
+        ]);
+        unsubscribe();
+        server.append('last-id', OTHER, 'add:last');
+        stream.handle(server.commands(3));
+        expect(received).toHaveLength(3);
+    });
+
+    it('does not emit commands included in sync history', () => {
+        const server = new Server();
+        server.append('historic-id', OTHER, 'add:historic');
+        const stream = replica();
+        const received = vi.fn();
+        stream.onCommands(received);
+
+        stream.handle(server.sync());
+
+        expect(received).not.toHaveBeenCalled();
+    });
+
+    it('does not emit malformed, rejected, or gapped live commands', () => {
+        const server = new Server();
+        const stream = live(server);
+        const received = vi.fn();
+        stream.onCommands(received);
+
+        server.append('bad-id', OTHER, 'reject');
+        stream.handle(server.commands(0));
+        expect(received).not.toHaveBeenCalled();
+
+        stream.handle({
+            type: 'streamCommands',
+            streamId: 's',
+            commands: [{ version: 3, commandId: 'gap-id', userId: OTHER, command: b64(textEncoder.encode('add:gap')) }]
+        });
+        expect(received).not.toHaveBeenCalled();
+        expect(transport.subscribe).toHaveBeenCalledOnce();
+
+        const fresh = live(new Server());
+        const freshReceived = vi.fn();
+        fresh.onCommands(freshReceived);
+        fresh.handle({
+            type: 'streamCommands',
+            streamId: 's',
+            commands: [{ version: 1, commandId: 'bad-base64', userId: OTHER, command: '***' }]
+        });
+        expect(freshReceived).not.toHaveBeenCalled();
     });
 
     it('shows a submitted command at once and keeps it pending until the log holds it', () => {
@@ -281,6 +361,18 @@ describe('ReplicaStream', () => {
         }
     });
 
+    it('is not retryable after an unauthorized subscribe, until it resyncs', () => {
+        const stream = live(new Server());
+        stream.handle({ type: 'streamSubscribeFailed', streamId: 's', reason: 'rateLimited' });
+        expect(stream.retryable()).toBe(true);
+
+        stream.handle({ type: 'streamSubscribeFailed', streamId: 's', reason: 'unauthorized' });
+        expect(stream.retryable()).toBe(false);
+
+        stream.resync();
+        expect(stream.retryable()).toBe(true);
+    });
+
     it('subscribes again when commands skip a version', () => {
         const server = new Server();
         server.append('a', OTHER, 'one');
@@ -306,16 +398,17 @@ describe('ReplicaStream', () => {
         expect(transport.subscribe).not.toHaveBeenCalled();
     });
 
-    it('subscribes again when the state hash of a checkpoint differs from its own', () => {
+    it('reports the divergence and is desynced when the state hash of a checkpoint differs from its own', () => {
         const server = new Server();
         server.append('a', OTHER, 'one');
         const stream = live(server);
 
         stream.handle(server.checkpoint());
-        expect(transport.subscribe).not.toHaveBeenCalled();
+        expect(diverged).toEqual([]);
         stream.handle({ type: 'streamCheckpoint', streamId: 's', version: 1, stateHash: hex(7n) });
-        expect(transport.subscribe).toHaveBeenCalledOnce();
-        expect(stream.status()).toBe('waiting');
+        expect(diverged).toEqual([1]);
+        expect(transport.subscribe).not.toHaveBeenCalled();
+        expect(stream.status()).toBe('desynced');
     });
 
     it('does not judge a checkpoint of a version it never had, or a malformed one', () => {
@@ -323,6 +416,7 @@ describe('ReplicaStream', () => {
         stream.handle({ type: 'streamCheckpoint', streamId: 's', version: 99, stateHash: hex(7n) });
         stream.handle({ type: 'streamCheckpoint', streamId: 's', version: 0, stateHash: 'nonsense' });
         expect(transport.subscribe).not.toHaveBeenCalled();
+        expect(diverged).toEqual([]);
         expect(stream.status()).toBe('live');
     });
 

@@ -50,5 +50,7 @@ export interface StreamHub {
     readonly status: HubStatus;
     // Called after `status` or `isConnected` changed; returns the function that removes the listener.
     onChange(listener: () => void): () => void;
+    // Drops the connection and connects again through the normal backoff; every stream syncs afresh.
+    reconnect(): void;
     createSubscription(streamId: string, createListener: (userId: string) => StreamListener): StreamSubscription;
 }

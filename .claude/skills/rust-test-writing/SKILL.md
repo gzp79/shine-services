@@ -14,6 +14,12 @@ description: >
 Running the tests (needs Redis/Postgres): `local-development` skill. Rust or Playwright for a scenario:
 `api-test-writing` ("Playwright or Rust"). This skill is the layout and the conventions of the Rust side.
 
+**`crates/shine-game/tests/replica/`** is cross-validated against TypeScript: the golden fixture
+(`fixtures/chat-golden.json`) is read by Rust and by `client/web` tests, and the wasm build is replayed against the
+TS chat rules. Before changing a replica test, a fixture, or the replica rules, read
+[`docs/client/stream-client.md`](../../../docs/client/stream-client.md) ("What exists twice", Testing): a change on one
+side needs the matching change and test on the other.
+
 ## Where the tests live
 
 The layout follows the crate kind, not the size of the test. A test is "unit" when it is compiled into the crate,

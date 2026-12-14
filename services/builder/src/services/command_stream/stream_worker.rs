@@ -34,6 +34,11 @@ enum Message {
     Stop,
 }
 
+/// Callback to handle orphaned subscriptions.
+pub trait OrphanHandler: Send + Sync {
+    fn handle_orphans(&self, stream_id: &StreamId, connections: Vec<Uuid>);
+}
+
 /// The two tasks of a running stream: the fast path for optimistic in-memory handling and the durable path for persistence.
 pub struct StreamWorker {
     messages: mpsc::UnboundedSender<Message>,
@@ -42,13 +47,13 @@ pub struct StreamWorker {
 }
 
 impl StreamWorker {
-    /// Starts the two tasks of one stream. The caller is never blocked all heavy lifting is done asynchronously in the tasks.
     pub fn start<S, I, L, E>(
         service: StreamLogService<I, L>,
         inbox: I,
         egress: E,
         stream_id: StreamId,
         config: StreamConfig,
+        orphans: Arc<dyn OrphanHandler>,
     ) -> Arc<StreamWorker>
     where
         S: ReplayState,
@@ -65,7 +70,7 @@ impl StreamWorker {
         let durable = tokio::spawn(run_persistence(persistence, request_rx));
 
         let relay = StreamRelay::<S, I, E>::new(stream_id.clone(), inbox, egress, stream_config);
-        let fast = tokio::spawn(run_relay(relay, config, wake.clone(), message_rx, request_tx));
+        let fast = tokio::spawn(run_relay(relay, config, wake.clone(), message_rx, request_tx, orphans));
         stream_metrics().workers.add(1, &[kind_label(stream_id.kind())]);
 
         Arc::new(StreamWorker {
@@ -207,6 +212,7 @@ async fn run_relay<S, I, E>(
     wake: Arc<Notify>,
     mut receiver: mpsc::UnboundedReceiver<Message>,
     persistence: mpsc::Sender<PersistenceRequest>,
+    orphans: Arc<dyn OrphanHandler>,
 ) where
     S: ReplayState,
     I: CommandInboxDb + 'static,
@@ -219,12 +225,33 @@ async fn run_relay<S, I, E>(
         in_flight: None,
     };
 
-    let stop = relay_loop.run(&config, &mut receiver).await;
+    let (stop, orphaned) = relay_loop.run(&config, &mut receiver).await;
 
     let kind = kind_label(relay_loop.relay.stream_id().kind());
     let metrics = stream_metrics();
     metrics.workers.add(-1, std::slice::from_ref(&kind));
     metrics.worker_stops.add(1, &[kind, label("reason", stop.as_str())]);
+
+    if !orphaned.is_empty() {
+        orphans.handle_orphans(relay_loop.relay.stream_id(), orphaned);
+    }
+}
+
+/// Collect the subscribes left in a closed queue.
+fn take_orphans(receiver: &mut mpsc::UnboundedReceiver<Message>) -> Vec<Uuid> {
+    let mut orphans = Vec::new();
+    while let Ok(message) = receiver.try_recv() {
+        match message {
+            Message::Subscribe(id) => {
+                if !orphans.contains(&id) {
+                    orphans.push(id);
+                }
+            }
+            Message::Unsubscribe(id) => orphans.retain(|known| *known != id),
+            Message::Stop => {}
+        }
+    }
+    orphans
 }
 
 /// What drives the relay: the relay itself holds no loop, so every message, answer and wake of the
@@ -260,7 +287,11 @@ where
         Some(result)
     }
 
-    async fn run(&mut self, config: &StreamConfig, receiver: &mut mpsc::UnboundedReceiver<Message>) -> StopReason {
+    async fn run(
+        &mut self,
+        config: &StreamConfig,
+        receiver: &mut mpsc::UnboundedReceiver<Message>,
+    ) -> (StopReason, Vec<Uuid>) {
         let mut poll = time::interval(config.inbox.recovery_poll_interval);
         poll.set_missed_tick_behavior(MissedTickBehavior::Skip);
         poll.tick().await;
@@ -272,7 +303,7 @@ where
             self.in_flight = Some(rx);
         } else {
             tracing::warn!("[{}] The persistence of the stream is gone", self.relay.stream_id());
-            return StopReason::GaveUp;
+            return (StopReason::GaveUp, take_orphans(receiver));
         }
 
         let mut alive = true;
@@ -334,12 +365,16 @@ where
             tokio::task::yield_now().await;
         }
 
+        // Close receiver and collect any missed subscriptions.
+        receiver.close();
+        let orphans = match stop {
+            StopReason::Stopped => Vec::new(),
+            StopReason::Idle | StopReason::GaveUp => take_orphans(receiver),
+        };
         if alive {
-            // Refuse new subscriptions before making the last commands durable.
-            receiver.close();
             self.drain().await;
         }
-        stop
+        (stop, orphans)
     }
 
     /// One look at the inbox: a page of what waits there is versioned, sent to the subscribers and, if

@@ -1,18 +1,9 @@
+use super::stream_names::{apply_result_name, status_name};
 use crate::replica::{
-    ClientStream, PixelMapCommand, PixelMapState, StreamId, StreamStatus, PIXEL_MAP_COLORS, PIXEL_MAP_HEIGHT,
-    PIXEL_MAP_WIDTH,
+    ClientStream, PixelMapCommand, PixelMapState, StreamId, PIXEL_MAP_COLORS, PIXEL_MAP_HEIGHT, PIXEL_MAP_WIDTH,
 };
 use uuid::Uuid;
 use wasm_bindgen::prelude::*;
-
-#[wasm_bindgen(typescript_custom_section)]
-const TS_WASM_PIXEL_MAP_STREAM: &str = r#"
-export type PixelMapStreamStatus = "waiting" | "live" | "desynced";
-
-interface PixelMapStream {
-    status(): PixelMapStreamStatus;
-}
-"#;
 
 /// The pixel map stream of one client. It moves no data: the caller sends the frames it returns and
 /// feeds it the frames of the server.
@@ -44,9 +35,10 @@ impl WasmPixelMapStream {
         self.stream.resync()
     }
 
-    /// Reacts to a text frame of the server; returns the frames to send back.
-    pub fn handle_message(&mut self, text: &str) -> Vec<String> {
-        self.stream.handle_message(text)
+    /// Applies a text frame of the server and returns what the caller has to do next.
+    #[wasm_bindgen(unchecked_return_type = "ReplicaApplyResult")]
+    pub fn apply_message(&mut self, text: &str) -> String {
+        apply_result_name(self.stream.apply_message(text)).to_string()
     }
 
     /// Paints a pixel: it shows at once and is pending until the server confirms it. Returns the frame
@@ -67,14 +59,9 @@ impl WasmPixelMapStream {
             .map_err(|err| JsError::new(&err.to_string()))
     }
 
-    #[wasm_bindgen(skip_typescript)]
+    #[wasm_bindgen(unchecked_return_type = "ReplicaStreamStatus")]
     pub fn status(&self) -> String {
-        match self.stream.status() {
-            StreamStatus::Waiting => "waiting",
-            StreamStatus::Live => "live",
-            StreamStatus::Desynced => "desynced",
-        }
-        .to_string()
+        status_name(self.stream.status()).to_string()
     }
 
     /// Changes whenever the colors or the pending mask change.

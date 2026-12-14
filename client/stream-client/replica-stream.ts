@@ -2,8 +2,9 @@ import { ChangeEmitter } from './change-emitter';
 import { StableHasher, parseHash } from './stable-hash';
 import type { StreamReplica, StreamStatus } from './stream-session';
 
-// How many applied versions keep their state hash, to check the checkpoints of the server against.
-const HASH_HISTORY = 256;
+// How many applied versions keep their state hash, to check the checkpoints of the server against. A checkpoint
+// can lag the log by the server's pending limit (512 by default), so the history must be longer than that.
+const HASH_HISTORY = 1024;
 
 // Who sent a command and where it stands in the log; what `apply` receives next to the command.
 export type CommandHeader = {
@@ -42,6 +43,8 @@ export type ReplicaStreamOptions = {
     transport: ReplicaTransport;
     // The id of a new command; `crypto.randomUUID` by default.
     newCommandId?: () => string;
+    // A checkpoint contradicted the state; the replica is desynced and the session subscribes again. For a resync indication.
+    onDiverged?: (version: number) => void;
 };
 
 export type SubmitResult =
@@ -66,6 +69,7 @@ type WireSnapshot = { version: number; stateHash: string; data: string };
 // Unlike the Rust client it keeps no chain hash: the wire carries none, so it could not be compared.
 export class ReplicaStream<State, Command> implements StreamReplica {
     private readonly changes = new ChangeEmitter();
+    private readonly commandListeners = new Set<(header: CommandHeader, command: Command) => void>();
     private readonly newCommandId: () => string;
     private confirmedState: State;
     private confirmedVersion = 0;
@@ -73,6 +77,7 @@ export class ReplicaStream<State, Command> implements StreamReplica {
     // `[version, state hash]` of the latest applied versions.
     private hashes: [number, bigint][] = [];
     private currentStatus: StreamStatus = 'waiting';
+    private denied = false;
     private currentRevision = 0;
     private dropped = 0;
     private cachedView: { revision: number; state: State } | null = null;
@@ -132,6 +137,12 @@ export class ReplicaStream<State, Command> implements StreamReplica {
         return this.changes.on(listener);
     }
 
+    // Called for each decoded command accepted from a live streamCommands frame, never for sync history.
+    onCommands(listener: (header: CommandHeader, command: Command) => void): () => void {
+        this.commandListeners.add(listener);
+        return () => this.commandListeners.delete(listener);
+    }
+
     // Takes a command of this client: it shows in `state` at once and is pending until the log holds it.
     submit(command: Command): SubmitResult {
         if (this.currentStatus !== 'live') return { ok: false, reason: 'notLive' };
@@ -148,11 +159,18 @@ export class ReplicaStream<State, Command> implements StreamReplica {
     // The connection was accepted, the session subscribes: wait for the sync, the state stays shown.
     connected(): void {
         this.currentStatus = 'waiting';
+        this.denied = false;
     }
 
     // About to subscribe again after the stream was unavailable.
     resync(): void {
         this.currentStatus = 'waiting';
+        this.denied = false;
+    }
+
+    // False when subscribing again cannot help: the server refused the stream as unauthorized.
+    retryable(): boolean {
+        return !this.denied;
     }
 
     // Reacts to a frame of the server. Frames that are not understood are ignored.
@@ -173,7 +191,7 @@ export class ReplicaStream<State, Command> implements StreamReplica {
             }
             case 'streamCommands': {
                 const commands = wireCommands(frame.commands);
-                if (commands) this.onCommands(commands);
+                if (commands) this.applyCommands(commands);
                 break;
             }
             case 'streamCheckpoint':
@@ -183,8 +201,11 @@ export class ReplicaStream<State, Command> implements StreamReplica {
                 this.currentStatus = 'waiting';
                 break;
             case 'streamDesynced':
+                this.currentStatus = 'desynced';
+                break;
             case 'streamSubscribeFailed':
                 this.currentStatus = 'desynced';
+                this.denied = frame.reason === 'unauthorized';
                 break;
             case 'streamNack':
                 if (typeof frame.commandId === 'string' && typeof frame.reason === 'string') {
@@ -235,16 +256,14 @@ export class ReplicaStream<State, Command> implements StreamReplica {
         this.dropped += stillPending.length;
         this.pendingCommands = [];
         this.currentStatus = 'live';
+        this.denied = false;
         this.changed();
     }
 
-    private onCommands(commands: WireCommand[]): void {
+    private applyCommands(commands: WireCommand[]): void {
         if (this.currentStatus !== 'live') return;
-        if (commands.length > 0 && commands[0].version > this.confirmedVersion + 1) {
-            this.resubscribe();
-            return;
-        }
         let changed = false;
+        const appliedCommands: { wire: WireCommand; command: Command; accepted: boolean }[] = [];
         for (const wire of commands) {
             if (wire.version <= this.confirmedVersion) continue;
             const applied = this.applyWire(this.confirmedState, this.confirmedVersion, this.hashes, wire);
@@ -252,20 +271,31 @@ export class ReplicaStream<State, Command> implements StreamReplica {
                 this.resubscribe();
                 return;
             }
+            const previousState = this.confirmedState;
             this.confirmedState = applied.state;
             this.confirmedVersion = applied.version;
             this.pendingCommands = this.pendingCommands.filter((pending) => pending.commandId !== wire.commandId);
+            if (applied.command !== undefined) {
+                appliedCommands.push({ wire, command: applied.command, accepted: applied.state !== previousState });
+            }
             changed = true;
         }
         if (changed) this.changed();
+        for (const { wire, command, accepted } of appliedCommands) {
+            if (!accepted) continue;
+            const header = { version: wire.version, commandId: wire.commandId, userId: wire.userId };
+            for (const listener of [...this.commandListeners]) listener(header, command);
+        }
     }
 
     private onCheckpoint(version: number, theirs: bigint | null): void {
         if (this.currentStatus !== 'live' || theirs === null) return;
         const ours = this.hashes.find(([known]) => known === version)?.[1];
         if (ours !== undefined && ours !== theirs) {
+            console.warn(`Stream state differs from the server at version ${version}, resyncing`);
             this.changed();
-            this.resubscribe();
+            this.currentStatus = 'desynced';
+            this.options.onDiverged?.(version);
         }
     }
 
@@ -296,7 +326,7 @@ export class ReplicaStream<State, Command> implements StreamReplica {
         version: number,
         hashes: [number, bigint][],
         wire: WireCommand
-    ): { state: State; version: number } | null {
+    ): { state: State; version: number; command?: Command } | null {
         if (wire.version !== version + 1) return wire.version <= version ? { state, version } : null;
         let command: Command;
         try {
@@ -314,7 +344,7 @@ export class ReplicaStream<State, Command> implements StreamReplica {
         );
         hashes.push([wire.version, this.hashOf(next)]);
         if (hashes.length > HASH_HISTORY) hashes.shift();
-        return { state: next, version: wire.version };
+        return { state: next, version: wire.version, command };
     }
 
     private hashOf(state: State): bigint {

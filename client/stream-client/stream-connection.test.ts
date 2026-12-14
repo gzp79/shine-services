@@ -130,6 +130,43 @@ describe('StreamConnection', () => {
         hub.dispose();
     });
 
+    it('reconnects through the backoff and subscribes afresh when asked to', async () => {
+        const hub = new StreamConnection('wss://builder/connect', {
+            createSocket: (url) => new FakeSocket(url)
+        });
+        const listener = { connected: vi.fn(), disconnected: vi.fn(), frame: vi.fn() };
+        const subscription = hub.createSubscription('pixel-map:demo', () => listener);
+        const subscribed = subscription.subscribe();
+        hub.connect();
+        const first = FakeSocket.all[0];
+        first.readyState = 1;
+        first.emit('open');
+        first.emit('message', JSON.stringify({ type: 'connected', userId: 'user-1' }));
+        await subscribed;
+
+        hub.reconnect();
+        expect(listener.disconnected).toHaveBeenCalledOnce();
+        expect(hub.status.state).toBe('reconnecting');
+        expect(FakeSocket.all).toHaveLength(1);
+        vi.advanceTimersByTime(1000);
+
+        const second = FakeSocket.all[1];
+        second.readyState = 1;
+        second.emit('open');
+        second.emit('message', JSON.stringify({ type: 'connected', userId: 'user-1' }));
+        expect(second.sent.map((frame) => JSON.parse(frame))).toEqual([
+            { type: 'streamSubscribe', streamId: 'pixel-map:demo' }
+        ]);
+        hub.dispose();
+    });
+
+    it('does nothing when asked to reconnect without a socket', () => {
+        const hub = new StreamConnection('wss://builder/connect', { createSocket: (url) => new FakeSocket(url) });
+        hub.reconnect();
+        expect(FakeSocket.all).toHaveLength(0);
+        hub.dispose();
+    });
+
     it('tells every stream listener about a socket-level warning, which is not a stream frame', async () => {
         const hub = new StreamConnection('wss://builder/connect', {
             createSocket: (url) => new FakeSocket(url)
@@ -507,7 +544,8 @@ describe('StreamConnection', () => {
             const session = new StreamSession(hub, {
                 streamId: 'pixel-map:demo',
                 createReplica: () => replica,
-                retryDelayMs: 100
+                retryDelayMs: 100,
+                waitLiveTimeoutMs: 1000
             });
             void session.subscribe();
             hub.connect();
@@ -651,6 +689,41 @@ describe('StreamConnection', () => {
                 { type: 'streamSubscribe', streamId: 'pixel-map:demo' },
                 { type: 'streamSubscribe', streamId: 'pixel-map:demo' }
             ]);
+            hub.dispose();
+        });
+
+        it('reconnects when the stream gets no sync in time', () => {
+            const { hub, socket } = start();
+            accept(socket);
+            vi.advanceTimersByTime(999);
+            expect(FakeSocket.all).toHaveLength(1);
+
+            vi.advanceTimersByTime(1);
+            vi.advanceTimersByTime(1000);
+            expect(FakeSocket.all).toHaveLength(2);
+            hub.dispose();
+        });
+
+        it('does not reconnect when the sync or a refusal arrived, or the session ended', () => {
+            const { hub, session, socket } = start();
+            accept(socket);
+            status = 'live';
+            frame(socket);
+            vi.advanceTimersByTime(5000);
+            expect(FakeSocket.all).toHaveLength(1);
+
+            status = 'waiting';
+            frame(socket);
+            status = 'desynced';
+            frame(socket);
+            vi.advanceTimersByTime(900);
+            expect(FakeSocket.all).toHaveLength(1);
+
+            status = 'waiting';
+            frame(socket);
+            session.end();
+            vi.advanceTimersByTime(5000);
+            expect(FakeSocket.all).toHaveLength(1);
             hub.dispose();
         });
 

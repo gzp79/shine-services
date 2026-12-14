@@ -106,6 +106,7 @@ See `experiments/hex-mesh/` or `experiments/cdt/` as reference.
 
 | Doc | Load when |
 |---|---|
+| `docs/client/stream-client.md` | touching streams (chat, pixel map), `client/stream-client`, `client/game-bindings`, `crates/shine-game/src/replica`, or the Rust/TS duplicated chat rules and their parity tests |
 | `docs/client/web/input-system.md` | working on anything in `engine/input/` |
 | `docs/client/web/chunk-lifecycle.html` | working on world streaming, chunk load/unload, or `WorldReferenceSystem` |
 | `docs/client/web/world-reference-change.html` | working on world rebase, coordinate rebasing, or `WorldReferenceSystem` events |

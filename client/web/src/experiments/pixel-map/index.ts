@@ -140,7 +140,17 @@ export class PixelMapExperiment extends Experiment {
         if (typeof frame === 'object' && frame !== null && 'type' in frame && frame.type === 'streamSync') {
             this.sendQueue.clear();
         }
-        for (const reply of stream.handle_message(JSON.stringify(frame))) this.sendFrame(reply);
+        switch (stream.apply_message(JSON.stringify(frame))) {
+            case 'applied':
+                break;
+            case 'resubscribe':
+                this.sendFrame(stream.subscribe_frame());
+                break;
+            case 'diverged':
+                console.warn('Pixel map: state diverged from the server, resyncing');
+                this.sendQueue.clear();
+                break;
+        }
     }
 
     // The server is about to close the socket for sending too much.

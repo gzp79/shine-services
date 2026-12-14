@@ -36,6 +36,7 @@ const RECONNECT_MIN_MS = 1000;
 const RECONNECT_MAX_MS = 15000;
 const CLOSE_POLICY_VIOLATION = 1008;
 const CLOSE_TRY_AGAIN_LATER = 1013;
+const CLOSE_RECONNECT = 4000;
 
 // A replaced connection is taken back when the user returns to the page. The page must stay visible for the
 // dwell, so flicking through tabs sends nothing, and attempts keep a minimum spacing, so the server's connect
@@ -131,6 +132,14 @@ export class StreamConnection implements StreamHub {
         socket.addEventListener('close', this.onClose);
         socket.addEventListener('error', this.onError);
         this.setStatus('connecting', null);
+    }
+
+    reconnect(): void {
+        const socket = this.socket;
+        if (this.disposed || !socket) return;
+        this.detach(socket);
+        socket.close();
+        this.onClose({ code: CLOSE_RECONNECT, reason: 'reconnect requested' });
     }
 
     createSubscription(streamId: string, createListener: (userId: string) => StreamListener): StreamSubscription {

@@ -20,6 +20,8 @@ export interface StreamReplica {
     connected?(): void;
     // About to subscribe again after the stream was unavailable.
     resync?(): void;
+    // False when asking again cannot help (the server refused the stream); the session then stops retrying.
+    retryable?(): boolean;
 }
 
 export interface StreamSessionOptions {
@@ -29,9 +31,11 @@ export interface StreamSessionOptions {
     onWarning?: (reason: string) => void;
     onDisconnected?: (info: DisconnectInfo) => void;
     retryDelayMs?: number;
+    waitLiveTimeoutMs?: number;
 }
 
 const DEFAULT_RETRY_DELAY_MS = 5000;
+const DEFAULT_WAIT_LIVE_TIMEOUT_MS = 10000;
 
 // What a UI shows about a session. A new object on every change, never mutated; `retryAt` (epoch ms) is the
 // next connect attempt of the hub, which a UI can count down to.
@@ -75,6 +79,7 @@ export class StreamSession {
     private replica: StreamReplica | null = null;
     private connectionState: ConnectionState = 'connecting';
     private retryTimer: ReturnType<typeof setTimeout> | null = null;
+    private waitLiveTimer: ReturnType<typeof setTimeout> | null = null;
     private ended = false;
     private currentStatus: SessionStatus;
     private readonly changes = new ChangeEmitter();
@@ -93,10 +98,12 @@ export class StreamSession {
                 connected: () => {
                     this.connectionState = 'syncing';
                     replica.connected?.();
+                    this.waitLive(replica);
                     this.refresh();
                 },
                 disconnected: (info) => {
                     this.clearRetry();
+                    this.clearWaitLive();
                     this.connectionState = info.state;
                     options.onDisconnected?.(info);
                     this.refresh();
@@ -139,6 +146,7 @@ export class StreamSession {
 
     // Subscribes, or asks the server to sync the stream again. A final close is reported through `status.connection`.
     subscribe(): Promise<void> {
+        if (this.replica) this.waitLive(this.replica);
         return this.subscription.subscribe().catch((error: unknown) => {
             if (isConnectionClosedError(error)) {
                 this.connectionState = error.info.state;
@@ -147,6 +155,11 @@ export class StreamSession {
             }
             throw error;
         });
+    }
+
+    // Drops the connection and connects again, as for a resync the replica cannot do in place.
+    reconnect(): void {
+        this.hub.reconnect();
     }
 
     // False when the command could not be sent now.
@@ -158,6 +171,7 @@ export class StreamSession {
     end(): void {
         this.ended = true;
         this.clearRetry();
+        this.clearWaitLive();
         this.unsubscribeHub();
         this.changes.clear();
         this.subscription.unsubscribe();
@@ -168,6 +182,8 @@ export class StreamSession {
         const status = replica.status();
         this.connectionState = status === 'live' ? 'live' : 'syncing';
         if (status === 'desynced') this.retryLater(replica);
+        if (status === 'waiting') this.waitLive(replica);
+        else this.clearWaitLive();
         this.refresh();
     }
 
@@ -197,13 +213,32 @@ export class StreamSession {
 
     // Asks for the stream again after a pause, unless something else already did.
     private retryLater(replica: StreamReplica): void {
-        if (this.retryTimer !== null || this.ended) return;
+        if (this.retryTimer !== null || this.ended || replica.retryable?.() === false) return;
         this.retryTimer = setTimeout(() => {
             this.retryTimer = null;
             if (this.ended || replica.status() !== 'desynced') return;
             replica.resync?.();
             void this.subscribe();
         }, this.options.retryDelayMs ?? DEFAULT_RETRY_DELAY_MS);
+    }
+
+    // A subscribe or its reply can get lost without a trace. When the stream is still waiting after the timeout the
+    // connection is suspect, so the whole connection is renewed (through the hub's backoff) rather than asking again.
+    private waitLive(replica: StreamReplica): void {
+        if (this.ended) return;
+        this.clearWaitLive();
+        this.waitLiveTimer = setTimeout(() => {
+            this.waitLiveTimer = null;
+            const live = this.connectionState === 'syncing' || this.connectionState === 'live';
+            if (this.ended || !live || replica.status() !== 'waiting') return;
+            console.warn(`Stream ${this.options.streamId} got no sync, reconnecting`);
+            this.reconnect();
+        }, this.options.waitLiveTimeoutMs ?? DEFAULT_WAIT_LIVE_TIMEOUT_MS);
+    }
+
+    private clearWaitLive(): void {
+        if (this.waitLiveTimer !== null) clearTimeout(this.waitLiveTimer);
+        this.waitLiveTimer = null;
     }
 
     private clearRetry(): void {
