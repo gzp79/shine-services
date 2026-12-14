@@ -15,6 +15,8 @@ const WASM_BIN_RESOLVED = '\0wasm-bin';
 export interface WasmPackOptions {
     // Build the wasm with the `heap-profile` feature (allocation metrics on top of the static heap).
     profiling: boolean;
+    // Build the wasm unoptimized with its debug symbols (`wasm-pack --dev`): for the dev server, never a build.
+    debugSymbols: boolean;
 }
 
 export function wasmPackPlugin(options: WasmPackOptions): Plugin {
@@ -30,7 +32,7 @@ export function wasmPackPlugin(options: WasmPackOptions): Plugin {
             const isTest = !!process.env.VITEST;
             if (!isTest || !existsSync(wasmOut)) {
                 console.log('\n[wasm-pack] building...');
-                buildWasm(options.profiling);
+                buildWasm(options);
             }
             return {
                 resolve: {
@@ -66,7 +68,7 @@ export function wasmPackPlugin(options: WasmPackOptions): Plugin {
             server.watcher.on('change', (path) => {
                 if (path.endsWith('.rs')) {
                     console.log(`\n[wasm-pack] Rust file changed: ${path}`);
-                    if (buildWasm(options.profiling)) {
+                    if (buildWasm(options)) {
                         void server.restart();
                     }
                 }
@@ -75,15 +77,18 @@ export function wasmPackPlugin(options: WasmPackOptions): Plugin {
     };
 }
 
-function buildWasm(profiling: boolean): boolean {
+function buildWasm({ profiling, debugSymbols }: WasmPackOptions): boolean {
     try {
         console.log('[wasm-pack] Building...');
         // static-heap on every build keeps wasm linear memory from growing; heap-profile adds metrics.
         const features = profiling ? 'static-heap,heap-profile' : 'static-heap';
-        execSync(`wasm-pack build --target web --out-dir ../../client/web/pkg --features ${features}`, {
-            cwd: crateDir,
-            stdio: 'inherit'
-        });
+        execSync(
+            `wasm-pack build ${debugSymbols ? '--dev ' : ''}--target web --out-dir ../../client/web/pkg --features ${features}`,
+            {
+                cwd: crateDir,
+                stdio: 'inherit'
+            }
+        );
         copyFileSync(wasmTypes, typesDir);
         console.log('[wasm-pack] Done.');
         return true;

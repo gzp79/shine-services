@@ -1,3 +1,5 @@
+import type { StreamHub } from '#stream-client';
+import { StreamSession } from '#stream-client';
 import { PixelMapStream } from '#wasm';
 import { type IOrthoCamera, OrthoCamera } from '../../engine/camera/ortho-camera';
 import { OrthoCameraInput } from '../../engine/camera/ortho-camera-input';
@@ -6,13 +8,12 @@ import { type InputSystem, inputSystem } from '../../engine/input/input-system';
 import type { Point } from '../../engine/input/types';
 import { RateCounter } from '../../engine/net/rate-counter';
 import { RoundTripMeter } from '../../engine/net/round-trip-meter';
-import type { ConnectionState, StreamHub, StreamSubscription } from '../../engine/net/stream-hub';
 import type { SceneContext } from '../../engine/scene';
 import { WorkQueue } from '../../engine/work-queue';
 import { Experiment } from '../experiment';
 import { PixelMapInput, pixelMapSchema } from './pixel-map-input';
 import { cellAtPoint } from './pixel-map-layout';
-import { PixelMapUi, statusText } from './pixel-map-ui';
+import { PixelMapUi } from './pixel-map-ui';
 import { PixelMapView } from './pixel-map-view';
 
 const SEND_BUDGET_MS = 4;
@@ -29,15 +30,13 @@ export class PixelMapExperiment extends Experiment {
     private view: PixelMapView | null = null;
     private readonly hub: StreamHub;
     private readonly ui: PixelMapUi;
-    private readonly subscription: StreamSubscription;
+    private readonly session: StreamSession;
     private readonly inputSystem: InputSystem<PixelMapInput>;
     private readonly cameraInput = new OrthoCameraInput();
     private readonly ortho: IOrthoCamera;
     private readonly orthoSystem: OrthoCameraSystem;
     private visibleColors: Uint8Array | null = null;
     private visibleRevision = -1;
-    private connectionState: ConnectionState = 'connecting';
-    private resubscribeTimer: ReturnType<typeof setTimeout> | null = null;
     private time = 0;
     private readonly status = { state: '', version: 0, pending: 0, queued: 0, dropped: 0 };
     private readonly sendQueue = new WorkQueue();
@@ -65,23 +64,20 @@ export class PixelMapExperiment extends Experiment {
 
         this.ui = new PixelMapUi(context.container);
         this.addDebugControls();
-        this.subscription = this.hub.createSubscription(DEFAULT_STREAM_ID, (userId) => {
-            const stream = new PixelMapStream(DEFAULT_STREAM_ID, userId);
-            this.stream = stream;
-            this.view = new PixelMapView(this.scene, stream.width(), stream.height());
-            this.cameraInput.requestFit(stream.width(), stream.height());
-            return {
-                connected: () => {
-                    this.connectionState = 'syncing';
-                },
-                disconnected: () => {
-                    this.clearResubscribeTimer();
-                    this.sendQueue.clear();
-                    this.connectionState = 'reconnecting';
-                },
-                warning: (reason) => this.onWarning(reason),
-                frame: (frame) => this.onStreamFrame(stream, frame)
-            };
+        this.session = new StreamSession(this.hub, {
+            streamId: DEFAULT_STREAM_ID,
+            createReplica: (userId) => {
+                const stream = new PixelMapStream(DEFAULT_STREAM_ID, userId);
+                this.stream = stream;
+                this.view = new PixelMapView(this.scene, stream.width(), stream.height());
+                this.cameraInput.requestFit(stream.width(), stream.height());
+                return {
+                    status: () => stream.status(),
+                    handle: (frame) => this.onStreamFrame(stream, frame)
+                };
+            },
+            onDisconnected: () => this.sendQueue.clear(),
+            onWarning: (reason) => this.onWarning(reason)
         });
 
         this.inputSystem = inputSystem(new PixelMapInput(this.cameraInput, (pos) => this.paintAtScreen(pos)))
@@ -95,7 +91,7 @@ export class PixelMapExperiment extends Experiment {
     }
 
     init(): void {
-        this.context.runtime.spawn(this.subscription.subscribe());
+        this.context.runtime.spawn(this.subscribe());
     }
 
     override frame(dt: number): void {
@@ -107,9 +103,9 @@ export class PixelMapExperiment extends Experiment {
     protected override onUpdate(dt: number): void {
         this.time += dt;
         if (!this.stream || !this.view) return;
-        const live = this.connectionState === 'live' && this.stream.status() === 'live';
+        const live = this.session.canEdit;
         this.view.update(this.stream, !live, this.time, dt);
-        this.status.state = statusText(this.connectionState, this.stream.status(), this.hub.reconnectInMs ?? null);
+        this.status.state = this.session.statusText;
         this.status.version = this.stream.version();
         this.status.pending = this.stream.pending_count();
         this.sendQueue.drain(SEND_BUDGET_MS);
@@ -129,8 +125,7 @@ export class PixelMapExperiment extends Experiment {
         this.sendQueue.clear();
         this.roundTrip.clear();
         this.orthoSystem.dispose();
-        this.clearResubscribeTimer();
-        this.subscription.unsubscribe();
+        this.session.end();
         this.view?.dispose();
         this.ui.dispose();
         this.stream?.free();
@@ -146,14 +141,6 @@ export class PixelMapExperiment extends Experiment {
             this.sendQueue.clear();
         }
         for (const reply of stream.handle_message(JSON.stringify(frame))) this.sendFrame(reply);
-        const status = stream.status();
-        this.connectionState = status === 'live' ? 'live' : 'syncing';
-        if (status === 'desynced' && this.resubscribeTimer === null) {
-            this.resubscribeTimer = setTimeout(() => {
-                this.resubscribeTimer = null;
-                if (stream.status() === 'desynced') void this.subscription.subscribe();
-            }, 5000);
-        }
     }
 
     // The server is about to close the socket for sending too much.
@@ -190,7 +177,7 @@ export class PixelMapExperiment extends Experiment {
             throw new Error('Invalid pixel-map client frame');
         }
         if (frame.type === 'streamSubscribe') {
-            void this.subscription.subscribe();
+            void this.subscribe();
             return this.hub.isConnected;
         }
         if (
@@ -200,7 +187,7 @@ export class PixelMapExperiment extends Experiment {
             'command' in frame &&
             typeof frame.command === 'string'
         ) {
-            const sent = this.subscription.sendCommand(frame.commandId, frame.command);
+            const sent = this.session.sendCommand(frame.commandId, frame.command);
             if (sent) {
                 this.sentRate.record();
                 this.roundTrip.sent(frame.commandId);
@@ -210,9 +197,8 @@ export class PixelMapExperiment extends Experiment {
         throw new Error('Unsupported pixel-map client frame');
     }
 
-    private clearResubscribeTimer(): void {
-        if (this.resubscribeTimer !== null) clearTimeout(this.resubscribeTimer);
-        this.resubscribeTimer = null;
+    private subscribe(): Promise<void> {
+        return this.session.subscribe();
     }
 
     // Paints the cell under the pointer unless it already shows the selected color.
@@ -261,7 +247,11 @@ export class PixelMapExperiment extends Experiment {
 
     // Subscribes again, as after a connect: the server sends the state and the pending paints go out again.
     private resync(): void {
-        if (this.stream) this.sendFrame(this.stream.resync());
+        if (this.stream) {
+            const reply = this.stream.resync();
+            if (this.hub.isConnected) this.sendFrame(reply);
+            else void this.subscribe();
+        }
     }
 
     // Paints random pixels in random colors (never the erase color), to see many commands at once.
@@ -279,7 +269,7 @@ export class PixelMapExperiment extends Experiment {
     // when the stream cannot take a paint (not live).
     private paint(x: number, y: number, color: number): boolean {
         const stream = this.stream;
-        if (!stream) return false;
+        if (!stream || !this.session.canEdit) return false;
         if (this.visibleColorAt(stream, x, y) === color) return true;
         let frame: string;
         try {

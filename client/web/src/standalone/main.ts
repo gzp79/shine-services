@@ -1,8 +1,8 @@
+import { StreamConnection } from '#stream-client';
 import * as wasm from '#wasm';
 import { ASSET_KINDS, type AssetCatalog, type AssetKind } from '../engine/assets/catalog';
 import { PROCEDURAL_ASSETS } from '../engine/assets/procedural';
 import { createRoutedScene } from '../index';
-import { WebSocketStreamHub } from './websocket-stream-hub';
 
 export const WEB_SOCKET_URL = 'wss://ws.local.scytta.com:8444/builder/api/connect';
 const ASSET_URL = 'https://assets.local.scytta.com:8093';
@@ -139,7 +139,7 @@ function describe(error: unknown): string {
 
 const container = document.getElementById('app')!;
 
-const streamHub = new WebSocketStreamHub(WEB_SOCKET_URL);
+const streamHub = new StreamConnection(WEB_SOCKET_URL);
 streamHub.connect();
 window.addEventListener(
     'beforeunload',

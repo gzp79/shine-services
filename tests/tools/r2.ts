@@ -86,6 +86,54 @@ async function listAllKeys(client: S3Client, bucket: string): Promise<string[]> 
     return keys;
 }
 
+/** Names of the custom sections of a wasm module (`name` and `.debug_*` carry the symbols). */
+function wasmCustomSections(bytes: Buffer): string[] {
+    const names: string[] = [];
+    const readLeb = (at: number): [number, number] => {
+        let value = 0;
+        let shift = 0;
+        for (;;) {
+            const byte = bytes[at++];
+            value |= (byte & 0x7f) << shift;
+            if (byte < 0x80) return [value, at];
+            shift += 7;
+        }
+    };
+    let at = 8;
+    while (at < bytes.length) {
+        const id = bytes[at++];
+        let size: number;
+        [size, at] = readLeb(at);
+        if (id === 0) {
+            const [nameLength, nameAt] = readLeb(at);
+            names.push(bytes.subarray(nameAt, nameAt + nameLength).toString('utf8'));
+        }
+        at += size;
+    }
+    return names;
+}
+
+/** Debug artifacts must never be published: a source map or wasm symbols expose the source of the bundle. */
+async function assertNoDebugArtifacts(dir: string, keys: string[]) {
+    const found: string[] = keys.filter((key) => key.endsWith('.map'));
+    for (const key of keys) {
+        const file = path.join(dir, key);
+        if (key.endsWith('.js') && (await fs.readFile(file, 'utf8')).includes('sourceMappingURL=')) {
+            found.push(key);
+        } else if (key.endsWith('.wasm')) {
+            const symbols = wasmCustomSections(await fs.readFile(file)).filter(
+                (name) => name === 'name' || name.startsWith('.debug') || name === 'external_debug_info'
+            );
+            if (symbols.length > 0) {
+                found.push(`${key} (${symbols.join(', ')})`);
+            }
+        }
+    }
+    if (found.length > 0) {
+        throw new Error(`Refusing to publish debug artifacts: ${found.join(', ')}`);
+    }
+}
+
 /** Collect all files below `dir` as bucket keys relative to `dir`. */
 async function listLocalKeys(dir: string): Promise<string[]> {
     const entries = await fs.readdir(dir, { recursive: true, withFileTypes: true });
@@ -174,6 +222,8 @@ async function deploy(client: S3Client, options: Options) {
         throw new Error(`${options.dir} is empty.`);
     }
 
+    await assertNoDebugArtifacts(options.dir, localKeys);
+
     console.log(`Deploying version ${options.version} from ${options.dir} (${localKeys.length} files).`);
     await uploadAll(client, options, localKeys);
 
@@ -219,7 +269,7 @@ async function main() {
     const versionArg = args.find((arg) => arg.startsWith('--version='));
     const bucket = process.env.R2_BUCKET;
 
-    if (!bucket) {
+    if (!bucket && command !== 'check') {
         throw new Error('R2_BUCKET is not set.');
     }
 
@@ -230,13 +280,21 @@ async function main() {
 
     const options: Options = {
         dir: dirArg ? dirArg.slice('--dir='.length) : path.join(__dirname, '../..', 'client/web/dist'),
-        bucket,
+        bucket: bucket ?? '',
         version: version ?? '',
         dryRun: args.includes('--dry-run')
     };
 
     if (options.dryRun) {
         console.log('Dry run: no object is created, replaced or deleted.');
+    }
+
+    if (command === 'check') {
+        // Offline: the bundle folder holds nothing that must not be published.
+        const keys = await listLocalKeys(options.dir);
+        await assertNoDebugArtifacts(options.dir, keys);
+        console.log(`${options.dir}: no debug artifacts in ${keys.length} files.`);
+        return;
     }
 
     const client = createClient();
@@ -249,7 +307,7 @@ async function main() {
                 await cleanup(client, options);
                 break;
             default:
-                throw new Error(`Unknown command: ${command ?? '(none)'}, expected deploy or cleanup.`);
+                throw new Error(`Unknown command: ${command ?? '(none)'}, expected deploy, cleanup or check.`);
         }
     } finally {
         client.destroy();

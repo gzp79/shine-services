@@ -1,23 +1,4 @@
-import type { ConnectionState } from '../../engine/net/stream-hub';
 import { PALETTE_SIZE, paletteRgba } from './pixel-map-layout';
-
-export function statusText(
-    connection: ConnectionState,
-    stream: 'waiting' | 'live' | 'desynced',
-    // Time until the next connect attempt, when the hub knows it
-    retryInMs: number | null = null
-): string {
-    if (connection === 'closed') return 'Disconnected';
-    if (connection === 'replaced') return 'Opened in another tab, reload to take over';
-    if (connection === 'reconnecting') {
-        return retryInMs !== null && retryInMs > 0
-            ? `Reconnecting in ${Math.ceil(retryInMs / 1000)} s`
-            : 'Reconnecting…';
-    }
-    if (stream === 'desynced') return 'Stream unavailable, retrying';
-    if (connection === 'connecting' || stream === 'waiting') return 'Connecting…';
-    return 'Live';
-}
 
 // The palette swatches over the canvas; their pointer events do not reach the scene.
 export class PixelMapUi {
