@@ -18,6 +18,8 @@ export type ReplicaStreamStatus = "waiting" | "live" | "desynced";
 
 export type ReplicaApplyResult = "applied" | "resubscribe" | "diverged";
 
+
+
 export class CdtMesh {
     private constructor();
     free(): void;
@@ -178,6 +180,10 @@ export class PixelMapStream {
     free(): void;
     [Symbol.dispose](): void;
     /**
+     * Applies a text frame of the server and returns what the caller has to do next.
+     */
+    apply_message(text: string): ReplicaApplyResult;
+    /**
      * The colors as the user sees them (confirmed and pending), row by row.
      */
     colors(): Uint8Array;
@@ -185,11 +191,6 @@ export class PixelMapStream {
      * How many pending paints syncs have dropped since the start: they are not sent again.
      */
     dropped_count(): number;
-    /**
-     * Applies a text frame of the server; tells what the caller has to do next: nothing, send `subscribe_frame()`
-     * again, or note that a checkpoint contradicted the state (the stream is desynced; the usual retry resyncs it).
-     */
-    apply_message(text: string): ReplicaApplyResult;
     height(): number;
     constructor(stream_id: string, user_id: string);
     /**
@@ -389,9 +390,9 @@ export interface InitOutput {
     readonly innercells_valid: (a: number) => number;
     readonly innercells_vertices: (a: number) => any;
     readonly memory_info: () => any;
+    readonly pixelmapstream_apply_message: (a: number, b: number, c: number) => [number, number];
     readonly pixelmapstream_colors: (a: number) => [number, number];
     readonly pixelmapstream_dropped_count: (a: number) => number;
-    readonly pixelmapstream_apply_message: (a: number, b: number, c: number) => [number, number, number];
     readonly pixelmapstream_height: (a: number) => number;
     readonly pixelmapstream_new: (a: number, b: number, c: number, d: number) => [number, number, number];
     readonly pixelmapstream_paint: (a: number, b: number, c: number, d: number, e: number, f: number) => [number, number, number, number];
@@ -434,7 +435,6 @@ export interface InitOutput {
     readonly __wbindgen_externrefs: WebAssembly.Table;
     readonly __wbindgen_free: (a: number, b: number, c: number) => void;
     readonly __externref_table_dealloc: (a: number) => void;
-    readonly __externref_drop_slice: (a: number, b: number) => void;
     readonly __wbindgen_start: () => void;
 }
 
