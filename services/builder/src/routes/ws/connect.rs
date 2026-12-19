@@ -1,9 +1,7 @@
 use crate::{
     app_config::AppConfigEx,
     app_state::AppState,
-    models::messages::{
-        CommandFailure, DisconnectReason, HubMessage, PingEvent, StreamMessage, SubscribeFailure, TopicKey,
-    },
+    models::messages::{CommandFailure, DisconnectReason, HubEvent, HubMessage, PingEvent, StreamMessage, TopicKey},
     routes::ws::{
         message::{decode_wire_command, stream_message_to_wire, PingRequest, WSMessageRequest, WSMessageResponse},
         socket_budget::{BudgetKind, SocketBudget, Verdict},
@@ -28,7 +26,7 @@ use opentelemetry::trace::SpanContext;
 use shine_game::replica::StreamId;
 use shine_infra::{
     session::{CheckedCurrentUser, CurrentUser, SessionKey},
-    sync::AdmissionPermit,
+    sync::{AdmissionError, AdmissionPermit},
     telemetry::{current_span_context, link_span},
     web::{
         extracts::{Origin, TargetHost},
@@ -58,12 +56,15 @@ const CLOSE_CODE_REPLACED: u16 = 4001;
 const CLOSE_CODE_SESSION_INVALID: u16 = 4002;
 
 /// Close code of the reason a connection ended with. Besides these, 1000 tells that the client left, 1001 (going
-/// away) that the hub stops and 1008 (policy violation) that the client has to back off.
+/// away) that the hub stops, 1008 (policy violation) that the client has to back off and 1013 (try again later)
+/// that the instance is full.
 fn close_code(reason: DisconnectReason) -> u16 {
     match reason {
         DisconnectReason::Client => close_code::NORMAL,
         DisconnectReason::Shutdown => close_code::AWAY,
-        DisconnectReason::RateLimited => close_code::POLICY,
+        DisconnectReason::RateLimited | DisconnectReason::SubscribeRateLimited | DisconnectReason::InvalidFrames => {
+            close_code::POLICY
+        }
         DisconnectReason::Replaced | DisconnectReason::RegistryInactive => CLOSE_CODE_REPLACED,
         DisconnectReason::SessionInvalid => CLOSE_CODE_SESSION_INVALID,
         DisconnectReason::HeartbeatInactive | DisconnectReason::SlowConsumer | DisconnectReason::DeadChannel => {
@@ -118,7 +119,13 @@ pub async fn connect(
         Ok(permit) => permit,
         Err(reason) => {
             hub_metrics().connect_rejected(reason.as_str());
-            return Err(reason.into_response(&problem_config));
+            // A browser sees nothing of a refused handshake but a failure, so the refusal is a close frame.
+            let timeouts = config.ws_config().timeouts;
+            let user_id = user.user_id;
+            return Ok(ws.on_upgrade(move |socket| async move {
+                let (ws_sender, _) = socket.split();
+                refuse_socket(ws_sender, user_id, &reason, timeouts).await
+            }));
         }
     };
     let span_context = current_span_context();
@@ -130,10 +137,30 @@ pub async fn connect(
     Ok(ws.on_upgrade(move |socket| handle_socket(socket, user, hub_service, span_context, timeouts, limits, permit)))
 }
 
+/// Ends a socket whose connect attempt is refused, with a close frame that says why.
+async fn refuse_socket<S>(mut ws_sender: S, user_id: Uuid, refusal: &AdmissionError, timeouts: SocketTimeouts)
+where
+    S: Sink<WsMessage> + Unpin,
+    S::Error: Debug,
+{
+    let frame = match refusal {
+        AdmissionError::RateLimited { .. } => CloseFrame {
+            code: close_code::POLICY,
+            reason: "connect_rate_limited".into(),
+        },
+        AdmissionError::Full => CloseFrame {
+            code: close_code::AGAIN,
+            reason: "full".into(),
+        },
+    };
+    let _ = send_frame(&mut ws_sender, WsMessage::Close(Some(frame)), user_id, timeouts.write).await;
+}
+
 fn event_to_wire_message(message: HubMessage) -> Option<WSMessageResponse> {
     match message {
         HubMessage::StreamMessage(message) => Some(stream_message_to_wire(&message)),
         HubMessage::Ping(event) => Some(WSMessageResponse::Ping { id: event.id }),
+        HubMessage::Hub(HubEvent::RateLimitWarning) => Some(WSMessageResponse::Warning { reason: "rateLimit" }),
         HubMessage::Hub(_) | HubMessage::StreamEvent(_) => None,
     }
 }
@@ -182,14 +209,32 @@ async fn serve_socket<S, R, E>(
     // To answer its own client and to end its own connection. Weak, so that it does not keep the endpoint open:
     // the hub ends the socket by dropping its sender.
     let replies = socket_sender.downgrade();
+    let connection_close = socket_sender.clone();
 
-    let Some(connection_id) = open_connection(span_context, &hub_service, current_user_id, session_key, socket_sender)
-    else {
-        // There is no live connection to keep, so close the socket without emitting a disconnect for it.
-        if let Err(err) = ws_sender.close().await {
-            tracing::debug!("[{current_user_id}] Failed to close websocket after failed registration: {err:#?}");
+    let connection_id = match open_connection(span_context, &hub_service, current_user_id, session_key, socket_sender)
+        .await
+    {
+        Ok(connection_id) => connection_id,
+        Err(Some(reason)) => {
+            connection_close.close(reason);
+            send_frame(
+                &mut ws_sender,
+                WsMessage::Close(Some(CloseFrame {
+                    code: close_code(reason),
+                    reason: reason.as_str().into(),
+                })),
+                current_user_id,
+                timeouts.write,
+            )
+            .await;
+            return;
         }
-        return;
+        Err(None) => {
+            if let Err(err) = ws_sender.close().await {
+                tracing::debug!("[{current_user_id}] Failed to close websocket after failed registration: {err:#?}");
+            }
+            return;
+        }
     };
 
     let connected = serde_json::to_string(&WSMessageResponse::Connected { user_id: current_user_id })
@@ -231,33 +276,24 @@ async fn serve_socket<S, R, E>(
 
                 let kind = request
                     .as_ref()
-                    .map_or(BudgetKind::Command, WSMessageRequest::budget_kind);
+                    .map_or(BudgetKind::Invalid, WSMessageRequest::budget_kind);
                 match budget.check(kind) {
                     Verdict::Allow => {}
-                    Verdict::Deny => {
-                        ws_metrics().message_received(
-                            request.as_ref().map_or("unknown", WSMessageRequest::metric_kind),
-                            "rate_limited",
-                        );
-                        if let Some(request) = &request {
-                            refuse_request(request, &replies, current_user_id);
-                        }
-                        continue;
+                    Verdict::Warn => {
+                        send_hub_message(&replies, HubMessage::Hub(HubEvent::RateLimitWarning));
                     }
-                    Verdict::Close => {
-                        tracing::info!("[{current_user_id}] [{connection_id}] Socket over its budget, dropping");
+                    Verdict::Close(reason) => {
+                        tracing::info!(
+                            "[{current_user_id}] [{connection_id}] Socket over its budget, dropping: {reason}"
+                        );
                         ws_metrics().message_received(
                             request.as_ref().map_or("unknown", WSMessageRequest::metric_kind),
                             "rate_limited",
                         );
                         // The socket ends its own connection: the close frame must not wait for the hub loop, which
                         // may be stalled. The hub's own close for the drop finds the reason set.
-                        end_connection(&replies, DisconnectReason::RateLimited);
-                        if let Err(err) = hub_service.request_disconnect(
-                            current_user_id,
-                            connection_id,
-                            DisconnectReason::RateLimited,
-                        ) {
+                        end_connection(&replies, reason);
+                        if let Err(err) = hub_service.request_disconnect(current_user_id, connection_id, reason) {
                             tracing::info!("[{current_user_id}] Failed to drop the socket (hub stopped): {err:#?}");
                         }
                         break;
@@ -333,10 +369,10 @@ async fn serve_socket<S, R, E>(
     }
 }
 
-fn send_stream_response(replies: &WeakSocketSender, message: StreamMessage) {
+fn send_hub_message(replies: &WeakSocketSender, message: HubMessage) {
     // A channel that is gone, or full, means the client is going away or is too slow: no answer is needed.
     if let Some(socket_sender) = replies.upgrade() {
-        let _ = socket_sender.try_send(HubMessage::StreamMessage(Arc::new(message)));
+        let _ = socket_sender.try_send(message);
     }
 }
 
@@ -355,33 +391,6 @@ fn parse_stream_id(user_id: Uuid, stream_id: &str) -> Option<StreamId> {
             tracing::trace!("[{user_id}] Invalid stream id: {stream_id}");
             None
         }
-    }
-}
-
-/// Answers a request that is over the budget of the socket. Only the ones the client waits for are answered.
-fn refuse_request(request: &WSMessageRequest, replies: &WeakSocketSender, user_id: Uuid) {
-    match request {
-        WSMessageRequest::StreamCommand { stream_id, command_id, .. } => {
-            if let Some(stream_id) = parse_stream_id(user_id, stream_id) {
-                let reason = CommandFailure::RateLimited;
-                stream_metrics().command_refused(stream_id.kind(), reason);
-                send_stream_response(
-                    replies,
-                    StreamMessage::CommandFailed {
-                        stream_id,
-                        command_id: *command_id,
-                        reason,
-                    },
-                );
-            }
-        }
-        WSMessageRequest::StreamSubscribe { stream_id } => {
-            if let Some(stream_id) = parse_stream_id(user_id, stream_id) {
-                let reason = SubscribeFailure::RateLimited;
-                send_stream_response(replies, StreamMessage::SubscribeFailed { stream_id, reason });
-            }
-        }
-        WSMessageRequest::StreamUnsubscribe { .. } | WSMessageRequest::Ping(_) => {}
     }
 }
 
@@ -404,7 +413,10 @@ async fn handle_stream_request(
             {
                 Ok(()) => ("stream_subscribe", "ok"),
                 Err(reason) => {
-                    send_stream_response(replies, StreamMessage::SubscribeFailed { stream_id, reason });
+                    send_hub_message(
+                        replies,
+                        HubMessage::StreamMessage(Arc::new(StreamMessage::SubscribeFailed { stream_id, reason })),
+                    );
                     ("stream_subscribe", "refused")
                 }
             }
@@ -442,7 +454,14 @@ async fn handle_stream_request(
                     ("stream_command", "invalid")
                 }
                 Err(reason) => {
-                    send_stream_response(replies, StreamMessage::CommandFailed { stream_id, command_id, reason });
+                    send_hub_message(
+                        replies,
+                        HubMessage::StreamMessage(Arc::new(StreamMessage::CommandFailed {
+                            stream_id,
+                            command_id,
+                            reason,
+                        })),
+                    );
                     ("stream_command", "refused")
                 }
             }
@@ -564,23 +583,31 @@ async fn forward_egress<S>(
     skip_all,
     fields(enduser.id = %user_id, ws.connection_id = Empty)
 )]
-fn open_connection(
+async fn open_connection(
     span_context: SpanContext,
     hub_service: &HubService,
     user_id: Uuid,
     session_key: SessionKey,
     socket_sender: SocketSender,
-) -> Option<Uuid> {
+) -> Result<Uuid, Option<DisconnectReason>> {
     link_span(&Span::current(), span_context);
-    match hub_service.request_connect(user_id, session_key, socket_sender, vec![TopicKey::Hub, TopicKey::Ping]) {
+    let pending = match hub_service.request_connect(user_id, session_key, socket_sender, vec![TopicKey::Ping]) {
+        Ok(pending) => pending,
+        Err(err) => {
+            tracing::warn!("[{user_id}] Failed to enqueue connection registration: {err:#?}");
+            hub_metrics().connect_rejected("hub_stopped");
+            return Err(None);
+        }
+    };
+    match pending.wait_until_registered().await {
         Ok(connection_id) => {
             Span::current().record("ws.connection_id", display(connection_id));
-            Some(connection_id)
+            Ok(connection_id)
         }
         Err(err) => {
-            tracing::warn!("[{user_id}] Failed to register connection: {err:#?}");
-            hub_metrics().connect_rejected("hub_stopped");
-            None
+            tracing::warn!("[{user_id}] Connection registration failed: {err:#?}");
+            hub_metrics().connect_rejected("registration_failed");
+            Err(Some(DisconnectReason::DeadChannel))
         }
     }
 }

@@ -65,6 +65,12 @@ impl TokenBucket {
         }
     }
 
+    /// How full the bucket is at `now`: 1.0 when every token is there, 0.0 when none is.
+    pub fn get_fill_at(&mut self, now: Instant) -> f64 {
+        self.refill(now);
+        self.tokens / f64::from(self.limit.burst)
+    }
+
     /// Whether every token is back, which makes the bucket indistinguishable from a new one.
     pub fn is_full_at(&mut self, now: Instant) -> bool {
         self.refill(now);

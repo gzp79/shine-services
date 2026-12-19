@@ -5,24 +5,25 @@
     "type": "module",
     "main": "./dist/shine-web.js",
     "module": "./dist/shine-web.js",
-    "types": "./dist/index.d.ts",
+    "types": "./dist/web/src/index.d.ts",
     "exports": {
         ".": {
-            "import": "./dist/shine-web.js",
-            "types": "./dist/index.d.ts"
+            "types": "./dist/web/src/index.d.ts",
+            "import": "./dist/shine-web.js"
         }
     },
     "scripts": {
         "dev": "vite",
-        "build": "tsc && vite build",
+        "prebuild": "pnpm run gen:game-bindings",
+        "build": "tsc --noEmit && vite build && tsc -p tsconfig.types.json",
         "build:wasm": "wasm-pack build ../../crates/shine-game --target web --out-dir ../../client/web/pkg && pnpm run post:wasm",
         "gen:game-bindings": "cargo run --manifest-path ../../crates/shine-game/tools/Cargo.toml -- ts-bindings --out ../game-bindings/generated",
-        "format": "prettier --write .",
+        "format": "prettier --write .. --config .prettierrc",
         "test": "vitest run",
         "lint": "pnpm run lint:format && pnpm run lint:eslint && pnpm run lint:build",
-        "lint:format": "prettier --check .",
+        "lint:format": "prettier --check .. --config .prettierrc",
         "lint:eslint": "eslint .",
-        "lint:build": "tsc -b --noEmit",
+        "lint:build": "tsc --noEmit",
         "post:wasm": "node -e \"require('fs').copyFileSync('pkg/shine_game.d.ts', 'src/wasm-types/shine_game.d.ts')\""
     },
     "dependencies": {

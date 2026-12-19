@@ -4,13 +4,15 @@ import { defineConfig } from 'vite';
 import { wasmPackPlugin } from './vite-plugin-wasm-pack';
 
 export default defineConfig(({ command }) => {
+    const debug = command === 'serve';
     const heapProfiling = process.env.HEAP_PROFILING ? process.env.HEAP_PROFILING === 'true' : command === 'serve';
 
     return {
-        plugins: [wasmPackPlugin({ profiling: heapProfiling })],
+        plugins: [wasmPackPlugin({ profiling: heapProfiling, debugSymbols: debug })],
         resolve: {
             alias: {
-                '#game-bindings': fileURLToPath(new URL('../game-bindings/index.ts', import.meta.url))
+                '#game-bindings': fileURLToPath(new URL('../game-bindings/index.ts', import.meta.url)),
+                '#stream-client': fileURLToPath(new URL('../stream-client/index.ts', import.meta.url))
             }
         },
         define: {
@@ -42,9 +44,11 @@ export default defineConfig(({ command }) => {
                 : {},
         test: {
             environment: 'node',
-            include: ['src/**/*.test.ts'],
+            include: ['src/**/*.test.ts', '../stream-client/**/*.test.ts', '../game-bindings/**/*.test.ts'],
             resolve: {
                 alias: {
+                    // That folder has no node_modules of its own.
+                    vitest: fileURLToPath(new URL('./node_modules/vitest', import.meta.url)),
                     '#wasm': fileURLToPath(new URL('./pkg/shine_game.js', import.meta.url))
                 }
             }

@@ -1,9 +1,13 @@
 use crate::{
-    models::messages::{DisconnectReason, TopicKey},
+    models::{
+        messages::{DisconnectReason, TopicKey},
+        HubError,
+    },
     services::hub::socket_channel::SocketSender,
 };
 use shine_game::replica::StreamId;
 use shine_infra::session::SessionKey;
+use tokio::sync::oneshot;
 use uuid::Uuid;
 
 /// Control messages processed by the hub's command loop — the sole writer of connection state.
@@ -15,6 +19,7 @@ pub enum ControlCommand {
         session_key: SessionKey,
         socket_sender: SocketSender,
         topics: Vec<TopicKey>,
+        registered: Option<oneshot::Sender<Result<(), HubError>>>,
     },
     DisconnectUser {
         user_id: Uuid,

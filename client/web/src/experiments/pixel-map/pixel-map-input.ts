@@ -1,23 +1,34 @@
-import { InputConst } from '../../constants';
+import type { OrthoCameraInput } from '../../engine/camera/ortho-camera-input';
+import { input } from '../../engine/input/catalog';
+import { schema } from '../../engine/input/schema';
+import type { DragStep, Point } from '../../engine/input/types';
 
-// Tells a click from the start of a camera drag, so painting does not fight the orbit controls.
-export class ClickTracker {
-    private start: { x: number; y: number; time: number } | null = null;
+// The state of the pixel map's input: painting, and the actions that navigate the ortho camera.
+export class PixelMapInput {
+    constructor(
+        readonly navigation: OrthoCameraInput,
+        private readonly onPaintAt: (pos: Point) => void
+    ) {}
 
-    down(x: number, y: number, time: number): void {
-        this.start = { x, y, time };
-    }
-
-    cancel(): void {
-        this.start = null;
-    }
-
-    // True if this release ends a click: short, and the pointer stayed in place.
-    up(x: number, y: number, time: number): boolean {
-        const start = this.start;
-        this.start = null;
-        if (!start) return false;
-        const moved = Math.hypot(x - start.x, y - start.y);
-        return moved <= InputConst.MOVE_THRESHOLD_PX && time - start.time <= InputConst.TAP_THRESHOLD_MS;
-    }
+    readonly actions = {
+        paintAt: (pos: Point): void => this.onPaintAt(pos)
+    };
 }
+
+const dragPos = (step: DragStep): Point => step.cur;
+
+// Paint: left tap and drag, touch tap and long drag (a quick finger drag pans).
+// Camera: right mouse drag and finger drag pan, pinch zooms and pans, the wheel zooms to the pointer.
+export const pixelMapSchema = schema<PixelMapInput>('pixel-map')
+    .map(input.pointer.left.tap, (s) => s.actions.paintAt)
+    .map(input.pointer.left.drag.start, (s) => s.actions.paintAt)
+    .map(input.pointer.left.drag.move, (s) => s.actions.paintAt, dragPos)
+    .map(input.touch.finger.tap, (s) => s.actions.paintAt)
+    .map(input.touch.finger.longDrag.start, (s) => s.actions.paintAt)
+    .map(input.touch.finger.longDrag.move, (s) => s.actions.paintAt, dragPos)
+    .map(input.pointer.right.drag.delta, (s) => s.navigation.actions.pan)
+    .map(input.touch.finger.drag.delta, (s) => s.navigation.actions.pan)
+    .map(input.touch.pinch.move, (s) => s.navigation.actions.pinch)
+    .map(input.wheel.scroll, (s) => s.navigation.actions.zoomWheel)
+    .exclusiveGroup('touch-navigation', [input.touch.finger.drag, input.touch.pinch])
+    .build();

@@ -49,8 +49,6 @@ impl SocketTimeouts {
     }
 }
 
-/// What one socket may send. Every frame of the client costs a `frames` token, and a subscribe or an unsubscribe
-/// costs a `subscribes` token on top of it.
 #[derive(Clone, Copy, Debug, Serialize, Deserialize, Validate)]
 #[serde(rename_all = "camelCase")]
 pub struct SocketLimits {
@@ -60,7 +58,9 @@ pub struct SocketLimits {
     #[serde(default = "SocketLimits::default_subscribes")]
     #[validate(nested)]
     pub subscribes: RateLimit,
-    /// Frames denied in a row before the socket is dropped.
+    #[serde(default = "SocketLimits::default_warn_at")]
+    #[validate(range(min = 0.5, max = 0.99))]
+    pub warn_at: f64,
     #[serde(default = "consts::u32::<20>")]
     #[validate(range(min = 1))]
     pub violation_limit: u32,
@@ -75,6 +75,10 @@ impl Default for SocketLimits {
 impl SocketLimits {
     const fn default_frames() -> RateLimit {
         RateLimit::new(60, 30.0)
+    }
+
+    const fn default_warn_at() -> f64 {
+        0.8
     }
 
     const fn default_subscribes() -> RateLimit {

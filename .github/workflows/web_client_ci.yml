@@ -64,20 +64,31 @@ jobs:
           pnpm install
           pnpm run mkcert
 
-      - name: Check game bindings are up to date
-        run: |
-          cargo run --manifest-path crates/shine-game/tools/Cargo.toml -- ts-bindings --out client/game-bindings/generated
-          git diff --exit-code -- client/game-bindings
-
       - name: Build
         working-directory: client/web
         run: |
           pnpm install
           pnpm build
 
+      # The bundle is deployed as is: it must carry no source maps or wasm symbols (deploy checks it again).
+      - name: Verify the build has no debug artifacts
+        working-directory: tests
+        run: pnpm run r2 -- check
+
       - name: Test
         working-directory: client/web
         run: pnpm test
+
+      # The build regenerates the committed generated files: the bindings from the Rust types (`prebuild`) and the wasm
+      # typings. Any difference means they were not committed. `git status` also sees the files a generator adds.
+      - name: Check generated files are up to date
+        run: |
+          stale="$(git status --porcelain -- client/game-bindings client/web/src/wasm-types)"
+          if [ -n "$stale" ]; then
+            echo "Generated files are out of date, run 'pnpm build' in client/web and commit them:"
+            echo "$stale"
+            exit 1
+          fi
 
       - name: Deploy game bundle
         if: github.ref == 'refs/heads/main'

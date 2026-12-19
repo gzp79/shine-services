@@ -14,11 +14,9 @@ interface World {
 
 
 
-export type PixelMapStreamStatus = "waiting" | "live" | "desynced";
+export type ReplicaStreamStatus = "waiting" | "live" | "desynced";
 
-interface PixelMapStream {
-    status(): PixelMapStreamStatus;
-}
+export type ReplicaApplyResult = "applied" | "resubscribe" | "diverged";
 
 
 
@@ -50,6 +48,27 @@ export class ChangeLog {
      * All tile values in the layer, dense per tile id.
      */
     values(): Uint32Array;
+}
+
+export class ChatReplay {
+    free(): void;
+    [Symbol.dispose](): void;
+    /**
+     * Appends a command to the log. Throws when the bytes are not a canonical, well-formed command: the server
+     * refuses those at ingest, so they never reach the log.
+     */
+    apply(command_id: string, user_id: string, command: Uint8Array): void;
+    chain_hash(): string;
+    constructor();
+    /**
+     * The postcard bytes of the state, as the server stores it in a snapshot.
+     */
+    snapshot(): Uint8Array;
+    /**
+     * The hashes are `u64`: decimal strings, as in `chat-golden.json`.
+     */
+    state_hash(): string;
+    version(): number;
 }
 
 /**
@@ -161,13 +180,17 @@ export class PixelMapStream {
     free(): void;
     [Symbol.dispose](): void;
     /**
+     * Applies a text frame of the server and returns what the caller has to do next.
+     */
+    apply_message(text: string): ReplicaApplyResult;
+    /**
      * The colors as the user sees them (confirmed and pending), row by row.
      */
     colors(): Uint8Array;
     /**
-     * Reacts to a text frame of the server; returns the frames to send back.
+     * How many pending paints syncs have dropped since the start: they are not sent again.
      */
-    handle_message(text: string): string[];
+    dropped_count(): number;
     height(): number;
     constructor(stream_id: string, user_id: string);
     /**
@@ -189,6 +212,7 @@ export class PixelMapStream {
      * Changes whenever the colors or the pending mask change.
      */
     revision(): number;
+    status(): ReplicaStreamStatus;
     subscribe_frame(): string;
     /**
      * The version of the confirmed state.
@@ -315,6 +339,7 @@ export interface InitOutput {
     readonly memory: WebAssembly.Memory;
     readonly __wbg_cdtmesh_free: (a: number, b: number) => void;
     readonly __wbg_changelog_free: (a: number, b: number) => void;
+    readonly __wbg_chatreplay_free: (a: number, b: number) => void;
     readonly __wbg_cornercells_free: (a: number, b: number) => void;
     readonly __wbg_edgecells_free: (a: number, b: number) => void;
     readonly __wbg_hexmesh_free: (a: number, b: number) => void;
@@ -330,6 +355,12 @@ export interface InitOutput {
     readonly changelog_len: (a: number) => number;
     readonly changelog_packed_words: (a: number) => any;
     readonly changelog_values: (a: number) => any;
+    readonly chatreplay_apply: (a: number, b: number, c: number, d: number, e: number, f: number, g: number) => [number, number];
+    readonly chatreplay_chain_hash: (a: number) => [number, number];
+    readonly chatreplay_new: () => number;
+    readonly chatreplay_snapshot: (a: number) => [number, number, number, number];
+    readonly chatreplay_state_hash: (a: number) => [number, number];
+    readonly chatreplay_version: (a: number) => number;
     readonly cornercells_cell_ids: (a: number) => any;
     readonly cornercells_indices: (a: number) => any;
     readonly cornercells_ranges: (a: number) => any;
@@ -359,8 +390,9 @@ export interface InitOutput {
     readonly innercells_valid: (a: number) => number;
     readonly innercells_vertices: (a: number) => any;
     readonly memory_info: () => any;
+    readonly pixelmapstream_apply_message: (a: number, b: number, c: number) => [number, number];
     readonly pixelmapstream_colors: (a: number) => [number, number];
-    readonly pixelmapstream_handle_message: (a: number, b: number, c: number) => [number, number];
+    readonly pixelmapstream_dropped_count: (a: number) => number;
     readonly pixelmapstream_height: (a: number) => number;
     readonly pixelmapstream_new: (a: number, b: number, c: number, d: number) => [number, number, number];
     readonly pixelmapstream_paint: (a: number, b: number, c: number, d: number, e: number, f: number) => [number, number, number, number];
@@ -403,7 +435,6 @@ export interface InitOutput {
     readonly __wbindgen_externrefs: WebAssembly.Table;
     readonly __wbindgen_free: (a: number, b: number, c: number) => void;
     readonly __externref_table_dealloc: (a: number) => void;
-    readonly __externref_drop_slice: (a: number, b: number) => void;
     readonly __wbindgen_start: () => void;
 }
 

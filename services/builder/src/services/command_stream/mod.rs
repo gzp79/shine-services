@@ -18,7 +18,7 @@ pub use self::{
     stream_metrics::stream_metrics,
     stream_persistence::{PersistResult, StreamPersistence},
     stream_registry::{StreamRegistry, MAX_COMMAND_BYTES},
-    stream_worker::StreamWorker,
+    stream_worker::{OrphanHandler, StreamWorker},
 };
 
 #[cfg(test)]

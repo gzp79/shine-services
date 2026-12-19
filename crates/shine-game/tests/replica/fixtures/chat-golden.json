@@ -1,0 +1,97 @@
+{
+    "about": "Chat replay vectors checked by BOTH the Rust test golden_* in crates/shine-game/tests/replica/chat.rs and the TypeScript tests in client/web/src/engine/net/chat-replay.test.ts. Hashes are decimal strings (u64 does not fit a JSON number). Each entry of the log is applied to the state of the entry before it, starting from an empty room; a foreign remove (version 4) changes nothing.",
+    "log": [
+        {
+            "commandId": "00000000-0000-0000-0000-000000000001",
+            "userId": "00000000-0000-0000-0000-000000000064",
+            "command": {
+                "kind": "add",
+                "text": "hello"
+            },
+            "commandHash": "6324578899851929650",
+            "chainHash": "1912994741016798450",
+            "stateHash": "4132828584770954090"
+        },
+        {
+            "commandId": "00000000-0000-0000-0000-000000000002",
+            "userId": "00000000-0000-0000-0000-0000000000c8",
+            "command": {
+                "kind": "add",
+                "text": "héllo wörld"
+            },
+            "commandHash": "1943050001768160587",
+            "chainHash": "15150342349514404224",
+            "stateHash": "13739388489119156013"
+        },
+        {
+            "commandId": "00000000-0000-0000-0000-000000000003",
+            "userId": "00000000-0000-0000-0000-000000000064",
+            "command": {
+                "kind": "replace",
+                "id": "00000000-0000-0000-0000-000000000001",
+                "text": "hi"
+            },
+            "commandHash": "18260519577048009715",
+            "chainHash": "11050874033417317855",
+            "stateHash": "9999843179030985704"
+        },
+        {
+            "commandId": "00000000-0000-0000-0000-000000000004",
+            "userId": "00000000-0000-0000-0000-0000000000c8",
+            "command": {
+                "kind": "remove",
+                "id": "00000000-0000-0000-0000-000000000001"
+            },
+            "commandHash": "18384549130734101215",
+            "chainHash": "10914049818720333321",
+            "stateHash": "9999843179030985704"
+        },
+        {
+            "commandId": "00000000-0000-0000-0000-000000000005",
+            "userId": "00000000-0000-0000-0000-0000000000c8",
+            "command": {
+                "kind": "remove",
+                "id": "00000000-0000-0000-0000-000000000002"
+            },
+            "commandHash": "18384550230245729426",
+            "chainHash": "182581065433846845",
+            "stateHash": "11831088612543221757"
+        }
+    ],
+    "finalSnapshot": "ARAAAAAAAAAAAAAAAAAAAAABEAAAAAAAAAAAAAAAAAAAAGQCaGkB",
+    "commandBytes": [
+        {
+            "name": "add",
+            "command": {
+                "kind": "add",
+                "text": "hi"
+            },
+            "bytes": [0, 2, 104, 105]
+        },
+        {
+            "name": "remove",
+            "command": {
+                "kind": "remove",
+                "id": "00000000-0000-0000-0000-000000000001"
+            },
+            "bytes": [1, 16, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1]
+        },
+        {
+            "name": "replace",
+            "command": {
+                "kind": "replace",
+                "id": "00000000-0000-0000-0000-000000000001",
+                "text": "hi"
+            },
+            "bytes": [2, 16, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1, 2, 104, 105]
+        },
+        {
+            "name": "addUtf8",
+            "command": {
+                "kind": "add",
+                "text": "é"
+            },
+            "bytes": [0, 2, 195, 169]
+        }
+    ]
+}

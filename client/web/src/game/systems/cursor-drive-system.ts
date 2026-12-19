@@ -1,7 +1,7 @@
-import type { IInputState } from '../../engine/input/input-state';
 import type { IRtsCamera } from '../avatar/rts-camera';
 import type { WorldCursor } from '../avatar/world-cursor';
 import type { GameSystem } from '../game-system';
+import type { IInputState } from '../input-state';
 
 export class CursorDriveSystem implements GameSystem {
     readonly name = 'Cursor Drive';

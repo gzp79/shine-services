@@ -58,6 +58,7 @@ export type StreamSnapshotFrame = { version: number; chainHash: string; stateHas
 
 export type StreamFrame =
     | { type: 'connected'; userId: string }
+    | { type: 'warning'; reason: 'rateLimit' }
     | { type: 'streamSync'; streamId: string; snapshot: StreamSnapshotFrame | null; commands: StreamCommandFrame[] }
     | { type: 'streamCommands'; streamId: string; commands: StreamCommandFrame[] }
     | { type: 'streamCheckpoint'; streamId: string; version: number; stateHash: string }
@@ -67,12 +68,12 @@ export type StreamFrame =
           type: 'streamNack';
           streamId: string;
           commandId: string;
-          reason: 'notSubscribed' | 'invalid' | 'failed' | 'busy' | 'rateLimited';
+          reason: 'notSubscribed' | 'invalid' | 'failed' | 'busy';
       }
     | {
           type: 'streamSubscribeFailed';
           streamId: string;
-          reason: 'unauthorized' | 'failed' | 'rateLimited';
+          reason: 'unauthorized' | 'failed';
       };
 
 export type StreamFrameOf<T extends StreamFrame['type']> = Extract<StreamFrame, { type: T }>;

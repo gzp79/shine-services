@@ -28,7 +28,7 @@ impl HubEvents {
                 HubEvent::UserDisconnected { user_id, connection_id, .. } => {
                     (*user_id, Lifecycle::Disconnected(*connection_id))
                 }
-                HubEvent::Shutdown => panic!("unexpected Shutdown event"),
+                HubEvent::Shutdown | HubEvent::RateLimitWarning => panic!("unexpected {event:?} event"),
             };
             by_user.entry(user_id).or_default().push(lifecycle);
         }
@@ -53,7 +53,7 @@ impl HubEvents {
                 {
                     active.remove(user_id);
                 }
-                HubEvent::UserDisconnected { .. } | HubEvent::Shutdown => {}
+                HubEvent::UserDisconnected { .. } | HubEvent::Shutdown | HubEvent::RateLimitWarning => {}
             }
         }
         active

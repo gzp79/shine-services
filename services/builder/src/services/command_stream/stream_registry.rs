@@ -6,8 +6,8 @@ use crate::{
     },
     services::command_stream::{
         stream_metrics::{kind_label, stream_metrics},
-        AllowListStreamAccess, AnyStreamAccess, StreamAccess, StreamAccessConfig, StreamConfig, StreamEgress,
-        StreamLogService, StreamWorker,
+        AllowListStreamAccess, AnyStreamAccess, OrphanHandler, StreamAccess, StreamAccessConfig, StreamConfig,
+        StreamEgress, StreamLogService, StreamWorker,
     },
 };
 use futures::future::join_all;
@@ -27,7 +27,7 @@ pub const MAX_COMMAND_BYTES: usize = 16 * 1024;
 /// What a kind of stream is to the registry. It is made by `register`, which is the only place that
 /// knows the type of the replayed state; here it is behind closures.
 struct KindEntry {
-    spawn: Box<dyn Fn(StreamId) -> Arc<StreamWorker> + Send + Sync>,
+    spawn: Box<dyn Fn(StreamId, Arc<dyn OrphanHandler>) -> Arc<StreamWorker> + Send + Sync>,
     is_valid_command: Box<dyn Fn(&[u8]) -> bool + Send + Sync>,
     backpressure: Box<dyn Fn(StreamId) -> Backpressure + Send + Sync>,
     access: Box<dyn Fn() -> Arc<dyn StreamAccess> + Send + Sync>,
@@ -117,13 +117,14 @@ impl<I: CommandInboxDb + 'static, L: CommandLogDb + 'static> StreamRegistryBuild
                 Box::new(move |stream_id| inbox_backpressure(&inbox, stream_id, &config))
             };
             Ok(KindEntry {
-                spawn: Box::new(move |stream_id| {
+                spawn: Box::new(move |stream_id, orphans| {
                     StreamWorker::start::<S, I, L, E>(
                         service.clone(),
                         inbox.clone(),
                         egress.clone(),
                         stream_id,
                         config.clone(),
+                        orphans,
                     )
                 }),
                 is_valid_command: Box::new(|data| {
@@ -353,7 +354,7 @@ impl<I: CommandInboxDb + 'static, L: CommandLogDb + 'static> StreamRegistry<I, L
         if !subscribed {
             // Start a new worker for the stream.
             tracing::debug!("[{}] Starting new worker for connection {}", stream_id, connection_id);
-            let worker = (entry.spawn)(stream_id.clone());
+            let worker = (entry.spawn)(stream_id.clone(), Arc::new(self.clone()));
             worker.subscribe(connection_id);
             stream.worker = Some(worker);
         }
@@ -411,6 +412,17 @@ impl<I: CommandInboxDb + 'static, L: CommandLogDb + 'static> StreamRegistry<I, L
             tracing::warn!("Some stream workers did not end within {timeout:?}");
         }
         self.purge();
+    }
+}
+
+impl<I: CommandInboxDb + 'static, L: CommandLogDb + 'static> OrphanHandler for StreamRegistry<I, L> {
+    /// Subscribes the connections again, which starts a new worker. A connection that is gone meanwhile is skipped.
+    fn handle_orphans(&self, stream_id: &StreamId, connections: Vec<Uuid>) {
+        for connection_id in connections {
+            if let Err(err) = self.subscribe(connection_id, stream_id) {
+                tracing::warn!("[{stream_id}] Subscribing {connection_id} again failed: {err:#?}");
+            }
+        }
     }
 }
 

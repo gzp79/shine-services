@@ -1,6 +1,6 @@
+import type { StreamHub } from '#stream-client';
 import type { WebGPURenderer } from 'three/webgpu';
 import type { AssetCatalogBuilder } from './assets/catalog';
-import type { StreamHub } from './net/stream-hub';
 import type { SceneRuntime } from './scene-runtime';
 
 export interface SceneContext {

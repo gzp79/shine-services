@@ -1,5 +1,8 @@
 use crate::{
-    models::messages::{DisconnectReason, HubEvent, HubMessage, StreamEvent, StreamMessage},
+    models::{
+        messages::{DisconnectReason, HubEvent, HubMessage, StreamEvent, StreamMessage},
+        HubError,
+    },
     repositories::{command_inbox::redis::RedisCommandInboxDb, command_log::pg::PgCommandLogDb},
     services::{
         command_stream::StreamRegistry,
@@ -118,6 +121,7 @@ impl HubLoop {
                 session_key,
                 socket_sender,
                 topics,
+                registered,
             } => {
                 // Record the replacement in the registry first. If this fails, the previously
                 // active connection must stay intact and tracked, so return before tearing it down
@@ -129,6 +133,10 @@ impl HubLoop {
                     // connection, and keeping the old one would only get it dropped as inactive.
                     if !self.hub_registry.is_active(user_id, connection_id).await {
                         tracing::error!("[{user_id}] Failed to create hub connection: {err:#?}");
+                        socket_sender.close(DisconnectReason::DeadChannel);
+                        if let Some(registered) = registered {
+                            let _ = registered.send(Err(HubError::internal(err)));
+                        }
                         return true;
                     }
                     tracing::warn!("[{user_id}] Hub connection registered despite an error: {err:#?}");
@@ -157,6 +165,9 @@ impl HubLoop {
                     session_key,
                 })
                 .await;
+                if let Some(registered) = registered {
+                    let _ = registered.send(Ok(()));
+                }
                 true
             }
             ControlCommand::DisconnectUser { user_id, connection_id, reason } => {
@@ -315,20 +326,13 @@ impl HubLoop {
         self.subscribers.publish(HubMessage::StreamEvent(event)).await;
     }
 
-    /// Delivers a lifecycle `HubEvent` to every internal subscriber and every topic-matching connection. A
-    /// connection found dead is requested through the gateway, and removed by its own command.
+    /// Delivers a lifecycle `HubEvent` to internal subscribers.
     async fn publish(&self, event: HubEvent) {
         if let HubEvent::UserDisconnected { connection_id, .. } = &event {
             if let Some(registry) = &self.stream_registry {
                 registry.disconnect(*connection_id);
             }
         }
-        let message = HubMessage::Hub(event);
-        // Internal subscribers first: only the loop delivers to them.
-        self.subscribers.publish(message.clone()).await;
-
-        if let Err(err) = self.gateway.broadcast(message).await {
-            tracing::warn!("Failed to queue the removal of a dead connection (the hub is stopping): {err:#?}");
-        }
+        self.subscribers.publish(HubMessage::Hub(event)).await;
     }
 }

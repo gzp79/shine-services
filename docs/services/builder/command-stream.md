@@ -129,7 +129,7 @@ sequenceDiagram
 
 ### Submit
 
-The hub passes a command to the registry's write path ([Stream registry](#stream-registry)). There is no success acknowledgement: once versioned, the command is returned to the sender in either `streamCommands` or a `streamSync`, depending on whether that subscriber needs a full sync. A refusal answers with `streamNack`; the connection stays open, also after `busy` or `rateLimited`. How much a socket may send is in [Hub Load Protection](hub-load-protection.md).
+The hub passes a command to the registry's write path ([Stream registry](#stream-registry)). There is no success acknowledgement: once versioned, the command is returned to the sender in either `streamCommands` or a `streamSync`, depending on whether that subscriber needs a full sync. A refusal answers with `streamNack`; the connection stays open, also after `busy`. A socket that sends too much is not nacked but closed, after one `warning` frame at most. How much a socket may send is in [Hub Load Protection](hub-load-protection.md).
 
 ### Client protocol
 
@@ -144,11 +144,30 @@ Frames are JSON text with a camel-case `type`; the `StreamId` carries the kind p
 | to client | `streamCommands` | `streamId`, contiguous optimistic or canonical commands. |
 | to client | `streamCheckpoint` | `streamId`, `version`, `stateHash`; sent after the commands it covers, to compare with the client's own state hash at that version. |
 | to client | `streamDesynced` | `streamId`; the worker cannot serve the stream now, subscribe again. |
-| to client | `streamNack` | `streamId`, `commandId`, reason `notSubscribed`, `failed`, `busy` or `rateLimited`. |
-| to client | `streamSubscribeFailed` | `streamId`, reason `unauthorized`, `failed` or `rateLimited`. |
+| to client | `streamNack` | `streamId`, `commandId`, reason `notSubscribed`, `failed` or `busy`. |
+| to client | `streamSubscribeFailed` | `streamId`, reason `unauthorized` or `failed`. |
 | to client | `streamReset` | Client parser type only; the server never emits it. Current worker resynchronization uses `streamSync`. |
 
 A frame that carries an invalid stream id is ignored without an answer. A command that is invalid (it does not decode, is not valid for the kind, or is over `MAX_COMMAND_BYTES`) is ignored the same way, and counted as `invalid` in `ws_messages_received`. A valid request that is refused for another reason gets the matching `streamNack`. A socket message over twice `MAX_COMMAND_BYTES` ends the socket.
+
+### Refusals
+
+What the server answers when it does not accept a request. The connection stays open after every answer.
+
+| Answer | Reason | Meaning | Client |
+|---|---|---|---|
+| `streamNack` | `notSubscribed` | The stream is not open on this connection. | Resubscribe; the command is dropped. |
+| `streamNack` | `busy` | The stream's inbox stayed full; not queued. | The command is dropped, no retry. |
+| `streamNack` | `failed` | Queueing failed (Redis); it may or may not be queued. | The command is dropped. |
+| `streamSubscribeFailed` | `unauthorized` | The stream id is not allowed for the user. | Do not retry. |
+| `streamSubscribeFailed` | `failed` | The subscribe could not be served. | The stream is desynced; retry later. |
+
+Not answered with a nack:
+
+| Case | Result |
+|---|---|
+| Invalid stream id, undecodable or malformed command, over `MAX_COMMAND_BYTES` | Ignored, counted as `invalid`; many invalid frames close the socket (`invalid_frames`). |
+| Too many frames or subscribes | Close frame (`rate_limited`, `subscribe_rate_limited`), after at most one `warning` frame. See [Hub Load Protection](hub-load-protection.md). |
 
 ### Command encoding
 
@@ -313,7 +332,7 @@ After advancing, the persistence trims the Redis inbox through the latest stored
 
 | Metric | Labels | Measures |
 |---|---|---|
-| `stream_commands_pushed` | outcome: `queued`, `invalid`, `not_subscribed`, `busy`, `failed`, `rate_limited` | Every command a client sends: the hub counts the answer of the write path, the socket counts the ones refused as `invalid` (undecodable or over `MAX_COMMAND_BYTES`) or `rate_limited` (over its budget) before it. Tells apart what the websocket metric reports as `refused` or `invalid`. |
+| `stream_commands_pushed` | outcome: `queued`, `invalid`, `not_subscribed`, `busy`, `failed` | Every command a client sends: the hub counts the answer of the write path, the socket counts the ones refused as `invalid` (undecodable or over `MAX_COMMAND_BYTES`) before it. Tells apart what the websocket metric reports as `refused` or `invalid`. |
 | `stream_push_throttle_wait` | outcome: `ok`, `timeout` | Time a push waited for the inbox to drain. Only pushes that had to wait are recorded, so the count is the number of throttled pushes. |
 | `stream_inbox_depth` | | Inbox length, sampled by the back-pressure check. |
 | `stream_commands_ingested` | | Commands taken from the inbox and versioned. |
@@ -382,7 +401,7 @@ After advancing, the persistence trims the Redis inbox through the latest stored
 | `services/builder/src/models/messages/stream.rs` | Internal stream messages, events and failures. |
 | `services/builder/src/routes/ws/connect.rs`, `services/builder/src/routes/ws/message.rs` | Stream requests of the socket, wire shapes, conversion from `StreamMessage`. |
 | `client/web/src/engine/net/stream-hub.ts` | Scene-facing transport contract: subscriptions and listener callbacks. |
-| `client/web/src/engine/net/websocket-stream-hub.ts` | Development implementation: one reconnecting socket that waits for `connected`, resubscribes its streams and routes frames by `streamId`. |
+| `client/web/src/standalone/websocket-stream-hub.ts` | Development implementation: one reconnecting socket that waits for `connected`, resubscribes its streams and routes frames by `streamId`. |
 | `client/game-bindings/` | Generated postcard serializers and helpers to build and parse commands and snapshots. |
 | `crates/shine-core/src/tokio/backpressure.rs` | Watermark soft limit polled from an async count. |
 | `crates/shine-core/src/tokio/grace_timer.rs` | Countdown that survives a cancelled wait, used for the unload grace. |

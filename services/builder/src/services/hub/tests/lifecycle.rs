@@ -23,8 +23,8 @@ use uuid::Uuid;
 async fn replaced_connection_gets_close_notice_and_one_drop() {
     let mut test = TestHub::default_from_env().await;
     let user = Uuid::new_v4();
-    let (first, mut first_rx) = test.connect_ping(user, 8);
-    let (second, mut second_rx) = test.connect_ping(user, 8);
+    let (first, mut first_rx) = test.connect_ping(user, 8).await;
+    let (second, mut second_rx) = test.connect_ping(user, 8).await;
     let seen = test.wait_all_commands().await;
 
     assert_eq!(
@@ -60,8 +60,8 @@ async fn stale_unknown_and_repeated_disconnects_are_noops() {
     test.hub
         .request_disconnect(user, Uuid::new_v4(), DisconnectReason::SessionInvalid)
         .unwrap();
-    let (first, _first_rx) = test.connect_ping(user, 8);
-    let (second, mut second_rx) = test.connect_ping(user, 8);
+    let (first, _first_rx) = test.connect_ping(user, 8).await;
+    let (second, mut second_rx) = test.connect_ping(user, 8).await;
     // Stale ids of the replaced connection must not touch the active one.
     test.hub
         .request_disconnect(user, first, DisconnectReason::Client)
@@ -103,7 +103,7 @@ async fn forced_drop_tells_the_socket_why() {
     let mut test = TestHub::default_from_env().await;
     let user = Uuid::new_v4();
 
-    let (connection, mut rx) = test.connect_ping(user, 8);
+    let (connection, mut rx) = test.connect_ping(user, 8).await;
     test.hub
         .request_disconnect(user, connection, DisconnectReason::SessionInvalid)
         .unwrap();
@@ -126,9 +126,9 @@ async fn client_close_while_connect_is_queued_is_not_a_drop() {
     let mut test = TestHub::default_from_env().await;
 
     // The socket closes before the hub has even processed its connect, as a ws client that goes away
-    // right after the upgrade. Off the Hub topic, nothing is sent to it in between.
+    // right after the upgrade.
     let user = Uuid::new_v4();
-    let (connection, rx) = test.connect_ping(user, 8);
+    let (connection, rx) = test.connect_ping(user, 8).await;
     drop(rx);
     test.hub
         .request_disconnect(user, connection, DisconnectReason::Client)
@@ -141,26 +141,41 @@ async fn client_close_while_connect_is_queued_is_not_a_drop() {
     );
     assert!(seen.drops().is_empty());
 
-    // On the Hub topic its own UserConnected broadcast finds the closed channel: the same client
-    // close is counted as a dead channel. A ws socket avoids this by keeping its egress open until the hub
-    // releases it.
     let hub_user = Uuid::new_v4();
-    let (hub_connection, hub_rx) = test.connect(hub_user, 8, vec![TopicKey::Hub], None);
-    drop(hub_rx);
+    let (hub_connection, mut hub_rx) = test.connect(hub_user, 8, vec![TopicKey::Hub], None).await;
+    let seen = test.wait_all_commands().await;
+    assert_eq!(seen.lifecycle_of(hub_user), [Lifecycle::Connected(hub_connection)]);
+    assert!(
+        hub_rx.try_recv().is_err(),
+        "lifecycle events must not enter socket queues"
+    );
+
+    let other_user = Uuid::new_v4();
+    let (other_connection, _other_rx) = test.connect_ping(other_user, 8).await;
+    let seen = test.wait_all_commands().await;
+    assert_eq!(seen.lifecycle_of(other_user), [Lifecycle::Connected(other_connection)]);
+    assert!(
+        hub_rx.try_recv().is_err(),
+        "other connections' lifecycle events must not enter socket queues"
+    );
+
     test.hub
         .request_disconnect(hub_user, hub_connection, DisconnectReason::Client)
         .unwrap();
+    test.hub
+        .request_disconnect(other_user, other_connection, DisconnectReason::Client)
+        .unwrap();
     let seen = test.wait_all_commands().await;
 
+    assert_eq!(seen.lifecycle_of(hub_user), [Lifecycle::Disconnected(hub_connection)]);
     assert_eq!(
-        seen.lifecycle_of(hub_user),
-        [
-            Lifecycle::Connected(hub_connection),
-            Lifecycle::Disconnected(hub_connection),
-        ]
+        seen.lifecycle_of(other_user),
+        [Lifecycle::Disconnected(other_connection)]
     );
-    assert_eq!(seen.drops(), BTreeMap::from([(DisconnectReason::DeadChannel, 1)]));
-    test.assert_consistent([user, hub_user], &HashMap::new()).await;
+    assert!(seen.drops().is_empty());
+    hub_rx.drain().assert_closed();
+    test.assert_consistent([user, hub_user, other_user], &HashMap::new())
+        .await;
 }
 
 #[test(serial = "hub-service")]
@@ -168,7 +183,7 @@ async fn dead_channel_is_pruned_once() {
     let mut test = TestHub::default_from_env().await;
     let user = Uuid::new_v4();
 
-    let (connection, rx) = test.connect_ping(user, 8);
+    let (connection, rx) = test.connect_ping(user, 8).await;
     test.wait_all_commands().await;
     drop(rx);
 
@@ -192,7 +207,7 @@ async fn slow_consumer_is_dropped_and_its_channel_released() {
     let mut test = TestHub::default_from_env().await;
     let user = Uuid::new_v4();
 
-    let (connection, mut rx) = test.connect_ping(user, 2);
+    let (connection, mut rx) = test.connect_ping(user, 2).await;
     test.wait_all_commands().await;
 
     // The first two fill the buffer, the rest find it full. Broadcasts are sent off the loop, so
@@ -221,15 +236,15 @@ async fn send_to_user_reaches_only_the_active_connection() {
         .await
         .unwrap();
 
-    let (_first, mut first_rx) = test.connect_ping(user, 8);
+    let (_first, mut first_rx) = test.connect_ping(user, 8).await;
     test.wait_all_commands().await;
     test.send_to_user(user, TestMessage::new_ping("to-first"))
         .await
         .unwrap();
 
     // After a replacement the user's messages follow the new connection only.
-    let (second, mut second_rx) = test.connect_ping(user, 8);
-    let (_other, mut other_rx) = test.connect_ping(other, 8);
+    let (second, mut second_rx) = test.connect_ping(user, 8).await;
+    let (_other, mut other_rx) = test.connect_ping(other, 8).await;
     test.wait_all_commands().await;
     test.send_to_user(user, TestMessage::new_ping("to-second"))
         .await
@@ -263,8 +278,8 @@ async fn send_to_user_prunes_a_dead_or_slow_connection_once() {
     let mut test = TestHub::default_from_env().await;
     let (gone_user, slow_user) = (Uuid::new_v4(), Uuid::new_v4());
 
-    let (gone, gone_rx) = test.connect_ping(gone_user, 8);
-    let (slow, mut slow_rx) = test.connect_ping(slow_user, 1);
+    let (gone, gone_rx) = test.connect_ping(gone_user, 8).await;
+    let (slow, mut slow_rx) = test.connect_ping(slow_user, 1).await;
     test.wait_all_commands().await;
     drop(gone_rx);
 
@@ -298,10 +313,10 @@ async fn directed_and_broadcast_sends_reach_only_their_targets() {
     let mut test = TestHub::default_from_env().await;
     let (user, other, hub_only) = (Uuid::new_v4(), Uuid::new_v4(), Uuid::new_v4());
 
-    let (first, mut first_rx) = test.connect_ping(user, 8);
-    let (second, mut second_rx) = test.connect_ping(user, 8);
-    let (_other, mut other_rx) = test.connect_ping(other, 8);
-    let (_hub_only, mut hub_only_rx) = test.connect(hub_only, 8, vec![TopicKey::Hub], None);
+    let (first, mut first_rx) = test.connect_ping(user, 8).await;
+    let (second, mut second_rx) = test.connect_ping(user, 8).await;
+    let (_other, mut other_rx) = test.connect_ping(other, 8).await;
+    let (_hub_only, mut hub_only_rx) = test.connect(hub_only, 8, vec![TopicKey::Hub], None).await;
     test.wait_all_commands().await;
 
     assert!(!test
@@ -331,10 +346,10 @@ async fn a_late_subscriber_sees_only_later_events() {
     let mut test = TestHub::default_from_env().await;
     let user = Uuid::new_v4();
 
-    let (first, _first_rx) = test.connect_ping(user, 8);
+    let (first, _first_rx) = test.connect_ping(user, 8).await;
     test.wait_all_commands().await;
     let mut late = test.hub.subscribe(vec![TopicKey::Hub]).await;
-    let (second, _second_rx) = test.connect_ping(user, 8);
+    let (second, _second_rx) = test.connect_ping(user, 8).await;
     test.wait_all_commands().await;
 
     let late_seen = test.wait_all_commands_on(&mut late).await;
@@ -349,18 +364,24 @@ async fn shutdown_drops_every_connection_and_publishes_nothing_after() {
     let mut test = TestHub::default_from_env().await;
     let users: Vec<Uuid> = (0..3).map(|_| Uuid::new_v4()).collect();
 
-    let mut receivers: Vec<_> = users.iter().map(|user| test.connect_ping(*user, 8).1).collect();
+    let mut receivers = Vec::with_capacity(users.len());
+    for user in &users {
+        receivers.push(test.connect_ping(*user, 8).await.1);
+    }
     test.wait_all_commands().await;
 
     test.hub.send_control(ControlCommand::Shutdown).unwrap();
     // Commands queued behind the Shutdown are never processed.
     let late_user = Uuid::new_v4();
-    let _ = test.hub.request_connect(
-        late_user,
-        SessionKey::new_random(&SystemRandom::new()).unwrap(),
-        socket_channel(1).0,
-        vec![],
-    );
+    let _pending = test
+        .hub
+        .request_connect(
+            late_user,
+            SessionKey::new_random(&SystemRandom::new()).unwrap(),
+            socket_channel(1).0,
+            vec![],
+        )
+        .unwrap();
 
     // The subscribers are released after the Shutdown event, so the stream ends right after it.
     let after = test.wait_for_shutdown_events().await;
@@ -405,7 +426,7 @@ async fn a_stopped_hub_refuses_every_request() {
 async fn registry_change_drops_only_a_connection_the_registry_no_longer_holds() {
     let mut test = TestHub::default_from_env().await;
     let user = Uuid::new_v4();
-    let (connection, mut rx) = test.connect_ping(user, 8);
+    let (connection, mut rx) = test.connect_ping(user, 8).await;
     test.wait_all_commands().await;
 
     // A change notice while the registry still holds this connection is a no-op.
@@ -448,8 +469,8 @@ async fn heartbeat_refreshes_live_rows_and_drops_expired_ones() {
     })
     .await;
     let (live_user, expired_user) = (Uuid::new_v4(), Uuid::new_v4());
-    let (live, mut live_rx) = test.connect_ping(live_user, 8);
-    let (expired, mut expired_rx) = test.connect_ping(expired_user, 8);
+    let (live, mut live_rx) = test.connect_ping(live_user, 8).await;
+    let (expired, mut expired_rx) = test.connect_ping(expired_user, 8).await;
     test.wait_all_commands().await;
 
     // One row about to expire, the other already gone, as after a TTL expiry.
@@ -494,9 +515,9 @@ async fn session_check_drops_only_connections_with_an_invalid_session() {
     let (valid_user, invalid_user) = (Uuid::new_v4(), Uuid::new_v4());
 
     let valid_key = TestSession::seed(&test.redis, valid_user).await;
-    let (valid, mut valid_rx) = test.connect(valid_user, 8, vec![TopicKey::Ping], Some(valid_key));
+    let (valid, mut valid_rx) = test.connect(valid_user, 8, vec![TopicKey::Ping], Some(valid_key)).await;
 
-    let (invalid, mut invalid_rx) = test.connect_ping(invalid_user, 8);
+    let (invalid, mut invalid_rx) = test.connect_ping(invalid_user, 8).await;
 
     let seen = test
         .wait_event(
@@ -527,8 +548,8 @@ async fn session_check_drops_only_connections_with_an_invalid_session() {
 async fn batched_heartbeat_refreshes_active_and_reports_stale() {
     let mut test = TestHub::default_from_env().await;
     let (active_a, active_b, never_registered) = (Uuid::new_v4(), Uuid::new_v4(), Uuid::new_v4());
-    let (conn_a, _rx_a) = test.connect_ping(active_a, 8);
-    let (conn_b, _rx_b) = test.connect_ping(active_b, 8);
+    let (conn_a, _rx_a) = test.connect_ping(active_a, 8).await;
+    let (conn_b, _rx_b) = test.connect_ping(active_b, 8).await;
     test.wait_all_commands().await;
 
     // The active id, a stale id of an active user, and a user without a row.
@@ -576,7 +597,7 @@ async fn a_shutdown_does_not_report_the_ending_tasks_as_failed() {
         ..Default::default()
     })
     .await;
-    let (_connection, _rx) = test.connect_ping(Uuid::new_v4(), 8);
+    let (_connection, _rx) = test.connect_ping(Uuid::new_v4(), 8).await;
     test.wait_all_commands().await;
 
     test.hub.send_control(ControlCommand::Shutdown).unwrap();

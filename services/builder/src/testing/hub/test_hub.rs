@@ -170,18 +170,18 @@ impl TestHub {
 
     pub const BARRIER_TIMEOUT: Duration = BARRIER_TIMEOUT;
 
-    pub fn connect(
+    pub async fn connect(
         &self,
         user_id: Uuid,
         capacity: usize,
         topics: Vec<TopicKey>,
         session_key: Option<SessionKey>,
     ) -> (Uuid, TestEgress) {
-        Self::connect_to(&self.hub, user_id, capacity, topics, session_key)
+        Self::connect_to(&self.hub, user_id, capacity, topics, session_key).await
     }
 
     /// Connects to a hub that is not (or no longer) owned by a `TestHub`, e.g. from a spawned task.
-    pub fn connect_to(
+    pub async fn connect_to(
         hub: &HubService,
         user_id: Uuid,
         capacity: usize,
@@ -196,16 +196,19 @@ impl TestHub {
                 tx,
                 topics,
             )
+            .unwrap()
+            .wait_until_registered()
+            .await
             .unwrap();
         (connection_id, TestEgress::new(rx))
     }
 
-    pub fn connect_ping(&self, user_id: Uuid, capacity: usize) -> (Uuid, TestEgress) {
-        self.connect(user_id, capacity, vec![TopicKey::Ping], None)
+    pub async fn connect_ping(&self, user_id: Uuid, capacity: usize) -> (Uuid, TestEgress) {
+        self.connect(user_id, capacity, vec![TopicKey::Ping], None).await
     }
 
-    pub fn connect_ping_to(hub: &HubService, user_id: Uuid, capacity: usize) -> (Uuid, TestEgress) {
-        Self::connect_to(hub, user_id, capacity, vec![TopicKey::Ping], None)
+    pub async fn connect_ping_to(hub: &HubService, user_id: Uuid, capacity: usize) -> (Uuid, TestEgress) {
+        Self::connect_to(hub, user_id, capacity, vec![TopicKey::Ping], None).await
     }
 
     pub async fn send_to_connection(&self, connection: Uuid, message: HubMessage) -> Result<bool, HubError> {
@@ -263,6 +266,9 @@ impl TestHub {
             let (tx, rx) = socket_channel(1);
             let connection_id = hub
                 .request_connect(sentinel_user, TestSession::new_random_key(), tx, Vec::new())
+                .unwrap()
+                .wait_until_registered()
+                .await
                 .unwrap();
             hub.request_disconnect(sentinel_user, connection_id, DisconnectReason::Client)
                 .unwrap();

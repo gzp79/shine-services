@@ -108,8 +108,6 @@ pub enum CommandFailure {
     Failed,
     /// The inbox of the stream stayed full; the command was not queued, the connection stays.
     Busy,
-    /// The connection sent more frames than its budget allows; the command was not queued.
-    RateLimited,
 }
 
 /// Why a connection could not be subscribed to a stream.
@@ -117,7 +115,6 @@ pub enum CommandFailure {
 pub enum SubscribeFailure {
     Failed,
     Unauthorized,
-    RateLimited,
 }
 
 /// A change of the stream subscriptions of a connection, for the internal consumers of the hub bus. It

@@ -8,13 +8,21 @@
         "esModuleInterop": true,
         "skipLibCheck": true,
         "forceConsistentCasingInFileNames": true,
-        "outDir": "dist",
-        "declaration": true,
-        "sourceMap": true,
+        "noEmit": true,
+        "resolveJsonModule": true,
         "paths": {
             "#wasm": ["./src/wasm-types/shine_game.d.ts"],
-            "#game-bindings": ["../game-bindings/index.ts"]
+            "#game-bindings": ["../game-bindings/index.ts"],
+            "#stream-client": ["../stream-client/index.ts"],
+            "vitest": ["./node_modules/vitest"]
         }
     },
-    "include": ["src", "eslint.config.ts", "vite.config.ts", "vite-plugin-wasm-pack.ts"]
+    "include": [
+        "src",
+        "../stream-client",
+        "../game-bindings",
+        "eslint.config.ts",
+        "vite.config.ts",
+        "vite-plugin-wasm-pack.ts"
+    ]
 }

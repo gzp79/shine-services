@@ -4,7 +4,7 @@ import { type Result, type Type, deserialize, serialize } from '../generated/pos
 
 export function toBase64(bytes: Uint8Array): string {
     let binary = '';
-    for (let i = 0; i < bytes.length; i++) binary += String.fromCharCode(bytes[i]);
+    for (let i = 0; i < bytes.length; i++) binary += String.fromCharCode(bytes[i] ?? 0);
     return btoa(binary);
 }
 

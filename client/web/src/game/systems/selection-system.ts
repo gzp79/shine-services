@@ -1,9 +1,9 @@
 import * as THREE from 'three';
 import { ChunkConst } from '../../constants';
 import type { DebugPanel } from '../../engine/compositor/debug-panel';
-import type { IInputState } from '../../engine/input/input-state';
 import type { IRtsCamera } from '../avatar/rts-camera';
 import { GameSystem } from '../game-system';
+import type { IInputState } from '../input-state';
 import { ChunkId } from '../world/chunk-id';
 import { type Selection, isSelectionInteractable, selectionOwner } from '../world/selection/selection';
 import { GameWorld } from '../world/world';
