@@ -33,7 +33,7 @@ use shine_infra::{
         responses::{IntoProblemResponse, Problem, ProblemConfig, ProblemResponse},
     },
 };
-use std::{fmt::Debug, future::ready, sync::Arc, time::Duration};
+use std::{fmt::Debug, sync::Arc, time::Duration};
 use tokio::time::MissedTickBehavior;
 use tracing::{
     field::{display, Empty},
@@ -123,8 +123,8 @@ pub async fn connect(
             let timeouts = config.ws_config().timeouts;
             let user_id = user.user_id;
             return Ok(ws.on_upgrade(move |socket| async move {
-                let (ws_sender, ws_receiver) = socket.split();
-                refuse_socket(ws_sender, ws_receiver, user_id, &reason, timeouts).await
+                let (ws_sender, _) = socket.split();
+                refuse_socket(ws_sender, user_id, &reason, timeouts).await
             }));
         }
     };
@@ -138,17 +138,10 @@ pub async fn connect(
 }
 
 /// Ends a socket whose connect attempt is refused, with a close frame that says why.
-/// No budget or timer, just a fast refusal with a close frame.
-async fn refuse_socket<S, R, E>(
-    mut ws_sender: S,
-    ws_receiver: R,
-    user_id: Uuid,
-    refusal: &AdmissionError,
-    timeouts: SocketTimeouts,
-) where
+async fn refuse_socket<S>(mut ws_sender: S, user_id: Uuid, refusal: &AdmissionError, timeouts: SocketTimeouts)
+where
     S: Sink<WsMessage> + Unpin,
     S::Error: Debug,
-    R: Stream<Item = Result<WsMessage, E>> + Unpin,
 {
     let frame = match refusal {
         AdmissionError::RateLimited { .. } => CloseFrame {
@@ -160,15 +153,7 @@ async fn refuse_socket<S, R, E>(
             reason: "full".into(),
         },
     };
-    if !send_frame(&mut ws_sender, WsMessage::Close(Some(frame)), user_id, timeouts.write).await {
-        return;
-    }
-
-    let _ = tokio::time::timeout(
-        timeouts.send_drain,
-        ws_receiver.any(|message| ready(matches!(message, Ok(WsMessage::Close(_)) | Err(_)))),
-    )
-    .await;
+    let _ = send_frame(&mut ws_sender, WsMessage::Close(Some(frame)), user_id, timeouts.write).await;
 }
 
 fn event_to_wire_message(message: HubMessage) -> Option<WSMessageResponse> {

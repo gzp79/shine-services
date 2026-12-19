@@ -780,10 +780,10 @@ async fn a_peer_that_answers_the_pings_is_not_idle() {
 
 /// Refuses a socket for `refusal` and returns the frames it sent; the peer answers with its close.
 async fn refused(refusal: AdmissionError) -> Vec<WsMessage> {
-    let (to_server, server_rx) = socket::unbounded::<Result<WsMessage, Infallible>>();
+    let (_to_server, server_rx) = socket::unbounded::<Result<WsMessage, Infallible>>();
     let (server_tx, from_server) = socket::unbounded::<WsMessage>();
-    to_server.unbounded_send(Ok(WsMessage::Close(None))).unwrap();
-    refuse_socket(server_tx, server_rx, Uuid::nil(), &refusal, SocketTimeouts::default()).await;
+    drop(server_rx);
+    refuse_socket(server_tx, Uuid::nil(), &refusal, SocketTimeouts::default()).await;
     from_server.collect().await
 }
 
@@ -804,12 +804,12 @@ async fn a_connect_with_no_place_left_is_refused_with_try_again_later() {
 }
 
 #[test]
-async fn a_refused_socket_gets_the_close_frame_and_ends_when_the_peer_answers() {
-    let (to_server, server_rx) = socket::unbounded::<Result<WsMessage, Infallible>>();
+async fn a_refused_socket_closes_without_waiting_for_a_peer_close() {
+    let (_to_server, server_rx) = socket::unbounded::<Result<WsMessage, Infallible>>();
     let (server_tx, mut from_server) = socket::unbounded::<WsMessage>();
+    drop(server_rx);
     let server = tokio::spawn(refuse_socket(
         server_tx,
-        server_rx,
         Uuid::nil(),
         &AdmissionError::Full,
         SocketTimeouts::default(),
@@ -819,21 +819,17 @@ async fn a_refused_socket_gets_the_close_frame_and_ends_when_the_peer_answers() 
         timeout(WAIT_TIMEOUT, from_server.next()).await.unwrap(),
         Some(close(close_code::AGAIN, "full"))
     );
-    to_server.unbounded_send(Ok(WsMessage::Close(None))).unwrap();
     timeout(WAIT_TIMEOUT, server)
         .await
-        .expect("the socket was not ended")
+        .expect("the refused socket did not close")
         .unwrap();
 }
 
 #[test]
-async fn a_refused_socket_ends_when_the_peer_is_gone() {
-    let (to_server, server_rx) = socket::unbounded::<Result<WsMessage, Infallible>>();
+async fn a_refused_socket_with_a_gone_peer_ends() {
     let (server_tx, from_server) = socket::unbounded::<WsMessage>();
-    drop(to_server);
     refuse_socket(
         server_tx,
-        server_rx,
         Uuid::nil(),
         &AdmissionError::Full,
         SocketTimeouts::default(),
@@ -846,18 +842,16 @@ async fn a_refused_socket_ends_when_the_peer_is_gone() {
 }
 
 #[test]
-async fn a_refused_socket_does_not_wait_for_a_silent_peer_for_long() {
+async fn a_refused_socket_closes_without_waiting_for_a_silent_peer() {
     // The peer keeps its side open and never answers.
     let (_to_server, server_rx) = socket::unbounded::<Result<WsMessage, Infallible>>();
-    let (server_tx, _from_server) = socket::unbounded::<WsMessage>();
-    let timeouts = SocketTimeouts {
-        send_drain: Duration::from_millis(50),
-        ..SocketTimeouts::default()
-    };
+    let (server_tx, from_server) = socket::unbounded::<WsMessage>();
+    drop(server_rx);
     timeout(
-        WAIT_TIMEOUT,
-        refuse_socket(server_tx, server_rx, Uuid::nil(), &AdmissionError::Full, timeouts),
+        Duration::from_millis(100),
+        refuse_socket(server_tx, Uuid::nil(), &AdmissionError::Full, SocketTimeouts::default()),
     )
     .await
-    .expect("the refused socket held on to a silent peer");
+    .expect("the refused socket waited for the silent peer");
+    assert_eq!(from_server.collect::<Vec<_>>().await, [close(close_code::AGAIN, "full")]);
 }
