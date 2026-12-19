@@ -10,7 +10,7 @@ Message delivery does not pass through the command loop: the gateway writes dire
 
 ## Architecture
 
-Host and origin checks, authentication, and hub admission happen before the WebSocket upgrade. The permit is held until the socket ends. The first server frame is `connected`; the receive task sends it after queuing `ConnectUser`, before the hub loop has necessarily completed Redis and local registration. The user id and connection id come from the authenticated connection, never from a frame.
+Host and origin checks, authentication, and hub admission happen before the WebSocket upgrade. The permit is held until the socket ends. After the upgrade, the WebSocket handler awaits hub registration; it sends the first application frame, `connected`, only after Redis and local registration succeed. The user id and connection id come from the authenticated connection, never from a frame.
 
 Two tasks serve a socket. The receive task reads client frames and hands requests to their owning path: stream commands go straight to the registry, stream subscribe/unsubscribe operations combine registry changes with ordered loop events, ping uses topic delivery, and request replies can write directly to the socket sender. The send task reads `SocketReceiver`; hub-side producers enqueue through a `SocketSender` registered with the connection. This keeps stream data, ping delivery, and lifecycle control distinct without duplicating their details here.
 
@@ -183,7 +183,7 @@ A client sends `{"type":"ping","id":"…","userId":"<uuid>?"}`. With a `userId` 
 | Direction | Frame | Fields and behavior |
 |---|---|---|
 | to server | `ping` | `id`, optional `userId`. |
-| to client | `connected` | `userId`; first frame of a connection. |
+| to client | `connected` | `userId`; sent after the hub confirms Redis and local registration. First application frame of a successful connection. |
 | to client | `ping` | `id`. |
 | to client | close | Sent when a connection ends: the `DisconnectReason` name as reason, and a code that tells the client whether to reconnect, back off or sign in again. See [Ending a connection](#ending-a-connection). |
 
@@ -219,7 +219,7 @@ flowchart LR
 
 | Command | Enqueued by | Loop action |
 |---|---|---|
-| `ConnectUser` | `HubService::request_connect` | Write the Redis registry (verify ambiguous failure), then supersede and register locally. |
+| `ConnectUser` | `HubService::request_connect` | Write the Redis registry (verify ambiguous failure), supersede and register locally, publish `UserConnected`, then acknowledge the caller. |
 | `DisconnectUser` | API, heartbeat, session checker, dead-channel send | Remove only if `connection_id` still matches; update Redis best-effort and publish the lifecycle event. |
 | `HubRegistryChanged` | Redis registry-change listener | Recheck the user's active connection against the registry. |
 | `SubscribeStream`, `UnsubscribeStream` | Stream API | Publish an internal `StreamEvent` if the connection still exists. |
@@ -266,20 +266,19 @@ All subscriptions are registered synchronously before the command loop starts di
 
 ### Last connection wins
 
-`HubService::request_connect` mints a fresh `connection_id` and enqueues `ConnectUser`. The socket sends `connected` after that enqueue, before the loop has necessarily registered it. The loop then runs the sequence below. The registry write comes first; if its response is ambiguous, the loop checks whether Redis holds the new id before deciding to abort or continue.
+`HubService::request_connect` mints a fresh `connection_id` and enqueues `ConnectUser` with a oneshot acknowledgement. The request completes only after the loop has confirmed the Redis registry write (including checking an ambiguous result), replaced any prior local connection, registered the new socket, and published `UserConnected`. The WebSocket handler then sends `connected`. If registration fails, the pending socket receives a `DeadChannel` close and the previous connection remains active. If the awaiting request is cancelled, its cleanup guard queues a client disconnect for that connection.
 
 ```mermaid
 sequenceDiagram
-    participant RC as request_connect<br/>enqueue
-    participant S as Socket task
-    participant P as process()<br/>sole writer
+    participant S as WebSocket handler
+    participant H as HubService
+    participant P as Hub loop<br/>sole writer
     participant R as Redis registry<br/>cross-instance
     participant C as Connections<br/>in-memory
-    participant B as Lifecycle bus<br/>HubEvent
+    participant B as Lifecycle subscribers
 
-    RC->>P: enqueue ConnectUser (new id)
-    RC->>S: return connection_id
-    S->>S: send connected frame
+    S->>H: request_connect(user, session, socket)
+    H->>P: enqueue ConnectUser + acknowledgement
     P->>R: SET id EX ttl + PUBLISH
     alt write succeeds
         R-->>P: ok
@@ -288,13 +287,22 @@ sequenceDiagram
         alt registry holds new id
             R-->>P: active, continue
         else registry does not hold new id
-            R-->>P: inactive, abort; old connection remains
+            P-->>H: registration error
+            H-->>S: registration error
+            S->>S: send DeadChannel close frame
         end
     end
     P->>C: remove old (if old ≠ new)
     P->>B: UserDisconnected(old)
     P->>C: insert new
     P->>B: UserConnected(new)
+    P-->>H: registered
+    opt request future was cancelled
+        H->>P: DisconnectUser(new, Client)
+        P->>C: remove new
+    end
+    H-->>S: connection_id
+    S->>S: send connected frame
 ```
 
 A same-`connection_id` re-registration is a renewal, not a supersede: the old-vs-new check skips teardown. Each connect mints a new id. Last-write-wins is enforced by the local loop and Redis registry writes; other instances learn of a change through pub/sub and heartbeat reconciliation, so cross-instance disconnect is eventual rather than globally serialized. Overlap across instances is tolerated: this limits persistent duplicate connections but does not guarantee there is only one live socket at every instant.
@@ -390,7 +398,7 @@ A *control command* is the hub's own input (connect, disconnect, registry change
 |---|---|
 | `hub_connections` | Live connections. |
 | `hub_connections_dropped` | Connections the hub removed, by reason. |
-| `hub_connects_rejected` | Connects refused, before the upgrade or with a close frame, by reason (`host`, `origin`, `rate_limited`, `capacity`, `hub_stopped`). |
+| `hub_connects_rejected` | Connects refused, before the upgrade or with a close frame, by reason (`host`, `origin`, `rate_limited`, `capacity`, `hub_stopped`, `registration_failed`). |
 | `hub_control_commands` | Control commands processed, by command. |
 | `hub_control_command_duration` | Processing time of a control command in the loop. |
 | `hub_control_command_queue_delay` | Time a control command waited before the loop picked it up. |
@@ -409,7 +417,7 @@ A *control command* is the hub's own input (connect, disconnect, registry change
 | Task supervision | The command loop, heartbeat, session checker, stream dispatcher and the registry listener (when its subscribe fails) live as long as the hub. One that ends before a shutdown is recorded by the service-wide `TaskSupervisor` (`shine-core`, in `CoreServices`; the hub starts its tasks with its `spawn`, named `hub ...`). The web app then runs the shutdown as for a SIGTERM (hooks, then the server drains), so the platform restarts the service instead of leaving it half alive. |
 | Lifecycle delivery | Lossless unbounded subscriber channels, with all subscriptions registered before the loop starts, so internal tasks never miss an event. |
 | Topics | A connection receives only the topics it declared at connect time; a message has exactly one topic. |
-| Identity | The user id and connection id come from the authenticated connection, never from a frame. |
+| Connect acknowledgement | `request_connect` completes after Redis reconciliation, local registration, and `UserConnected` publication; the WebSocket sends `connected` after that result. |
 | Slow connection | Egress never waits: a connection whose queue is full is dropped as `slow_consumer`, and its socket closes at once. |
 | One endpoint | Socket task replies and hub-side producers enqueue through the connection's `SocketSender`; the close reason uses its separate slot. `socket_channel(capacity)` creates the sender and `SocketReceiver` together. |
 | Data and end | The queue is bounded and carries data only. The reason of the end is a separate set-once slot that is not part of the queue, so it cannot be full. |
@@ -432,7 +440,7 @@ A *control command* is the hub's own input (connect, disconnect, registry change
 | `services/builder/src/routes/ws/socket_budget.rs` | `SocketBudget`: the frame budget of a socket. |
 | `services/builder/src/routes/ws/message.rs` | Wire request and response shapes. |
 | `services/builder/src/services/hub/hub_service.rs` | The public handle: builder, admission, stream entry points, `request_*`, direct delivery through the gateway, registry listener. |
-| `services/builder/src/services/hub/control_command.rs` | `ControlCommand` enum — lifecycle and stream commands handled by the loop. |
+| `services/builder/src/services/hub/control_command.rs` | `ControlCommand` enum — lifecycle and stream commands handled by the loop, including connect acknowledgement. |
 | `services/builder/src/services/hub/hub_gateway.rs` | `HubGateway`: direct delivery to connections, `send_control` to the loop, `StreamEgress` for workers. |
 | `services/builder/src/services/hub/hub_loop.rs` | `HubLoop`: command processing, local connection lifecycle, registry reconciliation, stream failure handling, shutdown, event publication. |
 | `services/builder/src/services/hub/hub_registry.rs` | `HubRegistry`: the hub's calls to the Redis connection registry. |

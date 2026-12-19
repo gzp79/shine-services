@@ -224,14 +224,32 @@ async fn serve_socket<S, R, E>(
     // To answer its own client and to end its own connection. Weak, so that it does not keep the endpoint open:
     // the hub ends the socket by dropping its sender.
     let replies = socket_sender.downgrade();
+    let connection_close = socket_sender.clone();
 
-    let Some(connection_id) = open_connection(span_context, &hub_service, current_user_id, session_key, socket_sender)
-    else {
-        // There is no live connection to keep, so close the socket without emitting a disconnect for it.
-        if let Err(err) = ws_sender.close().await {
-            tracing::debug!("[{current_user_id}] Failed to close websocket after failed registration: {err:#?}");
+    let connection_id = match open_connection(span_context, &hub_service, current_user_id, session_key, socket_sender)
+        .await
+    {
+        Ok(connection_id) => connection_id,
+        Err(Some(reason)) => {
+            connection_close.close(reason);
+            send_frame(
+                &mut ws_sender,
+                WsMessage::Close(Some(CloseFrame {
+                    code: close_code(reason),
+                    reason: reason.as_str().into(),
+                })),
+                current_user_id,
+                timeouts.write,
+            )
+            .await;
+            return;
         }
-        return;
+        Err(None) => {
+            if let Err(err) = ws_sender.close().await {
+                tracing::debug!("[{current_user_id}] Failed to close websocket after failed registration: {err:#?}");
+            }
+            return;
+        }
     };
 
     let connected = serde_json::to_string(&WSMessageResponse::Connected { user_id: current_user_id })
@@ -580,23 +598,31 @@ async fn forward_egress<S>(
     skip_all,
     fields(enduser.id = %user_id, ws.connection_id = Empty)
 )]
-fn open_connection(
+async fn open_connection(
     span_context: SpanContext,
     hub_service: &HubService,
     user_id: Uuid,
     session_key: SessionKey,
     socket_sender: SocketSender,
-) -> Option<Uuid> {
+) -> Result<Uuid, Option<DisconnectReason>> {
     link_span(&Span::current(), span_context);
-    match hub_service.request_connect(user_id, session_key, socket_sender, vec![TopicKey::Ping]) {
+    let pending = match hub_service.request_connect(user_id, session_key, socket_sender, vec![TopicKey::Ping]) {
+        Ok(pending) => pending,
+        Err(err) => {
+            tracing::warn!("[{user_id}] Failed to enqueue connection registration: {err:#?}");
+            hub_metrics().connect_rejected("hub_stopped");
+            return Err(None);
+        }
+    };
+    match pending.wait_until_registered().await {
         Ok(connection_id) => {
             Span::current().record("ws.connection_id", display(connection_id));
-            Some(connection_id)
+            Ok(connection_id)
         }
         Err(err) => {
-            tracing::warn!("[{user_id}] Failed to register connection: {err:#?}");
-            hub_metrics().connect_rejected("hub_stopped");
-            None
+            tracing::warn!("[{user_id}] Connection registration failed: {err:#?}");
+            hub_metrics().connect_rejected("registration_failed");
+            Err(Some(DisconnectReason::DeadChannel))
         }
     }
 }

@@ -3,7 +3,7 @@
 use crate::{
     models::messages::{DisconnectReason, TopicKey},
     services::hub::control_command::ControlCommand,
-    testing::hub::{Lifecycle, TestHub, TestHubOptions, TestSession},
+    testing::hub::{Lifecycle, TestEgress, TestHub, TestHubOptions, TestSession},
 };
 use shine_test::{
     test,
@@ -29,7 +29,7 @@ async fn connect_proceeds_when_the_registry_write_landed_but_its_reply_was_lost(
 
     let user = Uuid::new_v4();
 
-    let (first, mut first_rx) = test.connect_ping(user, 8);
+    let (first, mut first_rx) = test.connect_ping(user, 8).await;
     let _ = test.wait_all_commands().await;
     test.warmup().await;
 
@@ -37,9 +37,16 @@ async fn connect_proceeds_when_the_registry_write_landed_but_its_reply_was_lost(
     proxy
         .add_toxic(&Toxic::limit_data("cut", Stream::Upstream, CUT_AFTER_SET))
         .await;
-    let (second, mut second_rx) = test.connect_ping(user, 8);
+    let (second_sender, second_receiver) = crate::services::socket_channel(8);
+    let second_pending = test
+        .hub
+        .request_connect(user, TestSession::new_random_key(), second_sender, vec![TopicKey::Ping])
+        .unwrap();
+    let second = second_pending.connection_id();
+    let mut second_rx = TestEgress::new(second_receiver);
     let first_end = first_rx.next().await;
     proxy.remove_toxic("cut").await;
+    second_pending.wait_until_registered().await.unwrap();
 
     assert!(first_end.is_none(), "the old connection was released: {first_end:?}");
     assert_eq!(
@@ -59,6 +66,48 @@ async fn connect_proceeds_when_the_registry_write_landed_but_its_reply_was_lost(
 }
 
 #[test(serial = "hub-service")]
+async fn cancelled_connect_waiter_causes_the_registered_socket_to_be_removed() {
+    const LATENCY_MS: u64 = 150;
+    let toxiproxy = Toxiproxy::from_env();
+    let _reset = toxiproxy.reset_guard().await;
+    let mut test = TestHub::default_from_env().await;
+    let proxy = toxiproxy.proxy("redis").await;
+    proxy
+        .add_toxic(&Toxic::latency("slow", Stream::Downstream, LATENCY_MS))
+        .await;
+
+    let user = Uuid::new_v4();
+    let (socket_sender, socket) = crate::services::socket_channel(8);
+    let mut socket = TestEgress::new(socket);
+    let connect = {
+        let hub = test.hub.clone();
+        let session = TestSession::new_random_key();
+        tokio::spawn(async move {
+            hub.request_connect(user, session, socket_sender, vec![TopicKey::Ping])?
+                .wait_until_registered()
+                .await
+        })
+    };
+    tokio::time::sleep(Duration::from_millis(20)).await;
+    connect.abort();
+    let _ = connect.await;
+
+    let seen = test
+        .wait_event(
+            None,
+            |event| matches!(event, crate::models::messages::HubEvent::UserDisconnected { user_id, .. } if *user_id == user),
+        )
+        .await
+        .expect("cancelled registration is removed after it completes");
+    proxy.remove_toxic("slow").await;
+
+    assert_eq!(seen.lifecycle_of(user).len(), 2);
+    socket.drain().assert_closed();
+    assert_eq!(test.hub.stats().await.connections, 0);
+    assert_eq!(test.find_connection_by_user(user).await, None);
+}
+
+#[test(serial = "hub-service")]
 async fn connect_is_rejected_when_the_registry_write_did_not_land() {
     let toxiproxy = Toxiproxy::from_env();
     let _reset = toxiproxy.reset_guard().await;
@@ -66,7 +115,7 @@ async fn connect_is_rejected_when_the_registry_write_did_not_land() {
     let mut test = TestHub::default_from_env().await;
     let user = Uuid::new_v4();
 
-    let (first, mut first_rx) = test.connect_ping(user, 8);
+    let (first, mut first_rx) = test.connect_ping(user, 8).await;
     test.wait_all_commands().await;
     test.warmup().await;
 
@@ -74,15 +123,23 @@ async fn connect_is_rejected_when_the_registry_write_did_not_land() {
     proxy
         .add_toxic(&Toxic::limit_data("cut", Stream::Upstream, CUT_IN_SET))
         .await;
-    let (_second, mut second_rx) = test.connect_ping(user, 8);
+    let (second_sender, second_receiver) = crate::services::socket_channel(8);
+    let second_pending = test
+        .hub
+        .request_connect(user, TestSession::new_random_key(), second_sender, vec![TopicKey::Ping])
+        .unwrap();
+    let mut second_rx = TestEgress::new(second_receiver);
     let second_end = second_rx.next().await;
     proxy.remove_toxic("cut").await;
+    let registration = second_pending.wait_until_registered().await;
 
-    // The new socket is released without a notice; the old connection stays intact and tracked.
+    // The new socket is released with a retryable close; the old connection stays intact and tracked.
     assert!(
         second_end.is_none(),
         "the rejected connection must be released: {second_end:?}"
     );
+    assert_eq!(second_rx.close_reason(), Some(DisconnectReason::DeadChannel));
+    assert!(registration.is_err());
     let seen = test.wait_all_commands().await;
     assert_eq!(seen.lifecycle_of(user), []);
     assert!(seen.drops().is_empty());
@@ -100,7 +157,7 @@ async fn disconnect_during_an_outage_releases_the_socket_and_leaves_the_row_to_t
     let mut test = TestHub::default_from_env().await;
     let user = Uuid::new_v4();
 
-    let (connection, mut rx) = test.connect_ping(user, 8);
+    let (connection, mut rx) = test.connect_ping(user, 8).await;
     test.wait_all_commands().await;
 
     let proxy = toxiproxy.proxy("redis").await;
@@ -146,14 +203,14 @@ async fn an_outage_keeps_live_connections_and_rejects_new_ones() {
     let user = Uuid::new_v4();
     let session_key = TestSession::seed(&test.redis, user).await;
 
-    let (connection, mut rx) = test.connect(user, 8, vec![TopicKey::Ping], Some(session_key));
+    let (connection, mut rx) = test.connect(user, 8, vec![TopicKey::Ping], Some(session_key)).await;
     test.wait_all_commands().await;
 
     // Heartbeats and session checks fail for many ticks: a transient error must not disconnect anybody.
     let proxy = toxiproxy.proxy("redis").await;
     proxy.set_enabled(false).await;
     let new_user = Uuid::new_v4();
-    let (_rejected, mut rejected_rx) = test.connect_ping(new_user, 8);
+    let (_rejected, mut rejected_rx) = test.connect_ping(new_user, 8).await;
     let during = test.wait_event(Some(tick * 10), |_| true).await;
     assert!(during.is_none(), "nothing may change during the outage: {during:?}");
     assert!(
@@ -186,7 +243,10 @@ async fn shutdown_with_a_slow_registry_takes_no_longer_than_one_round_of_removal
 
     let mut test = TestHub::default_from_env().await;
     let users: Vec<Uuid> = (0..USERS).map(|_| Uuid::new_v4()).collect();
-    let mut receivers: Vec<_> = users.iter().map(|user| test.connect_ping(*user, 8).1).collect();
+    let mut receivers = Vec::with_capacity(USERS);
+    for user in &users {
+        receivers.push(test.connect_ping(*user, 8).await.1);
+    }
     test.wait_all_commands().await;
 
     let proxy = toxiproxy.proxy("redis").await;

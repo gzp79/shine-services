@@ -16,7 +16,10 @@ use base64::{engine::general_purpose::STANDARD, Engine};
 use futures::channel::mpsc as socket;
 use serde::Deserialize;
 use shine_infra::sync::RateLimit;
-use shine_test::test;
+use shine_test::{
+    test,
+    toxiproxy::{Stream, Toxic, Toxiproxy},
+};
 use std::{collections::BTreeMap, convert::Infallible};
 use tokio::{
     task::JoinHandle,
@@ -257,6 +260,50 @@ fn connection_of(events: &HubEvents, user_id: Uuid) -> Uuid {
         [.., Lifecycle::Connected(connection_id)] => *connection_id,
         other => panic!("no connection of {user_id}: {other:?}"),
     }
+}
+
+#[test(serial = "hub-service")]
+async fn connected_is_sent_only_after_the_hub_registers_the_socket() {
+    const LATENCY_MS: u64 = 150;
+    let toxiproxy = Toxiproxy::from_env();
+    let _reset = toxiproxy.reset_guard().await;
+    let mut test = TestHub::default_from_env().await;
+    let proxy = toxiproxy.proxy("redis").await;
+    proxy
+        .add_toxic(&Toxic::latency("slow", Stream::Downstream, LATENCY_MS))
+        .await;
+
+    let user_id = Uuid::new_v4();
+    let (to_server, server_rx) = socket::unbounded::<Result<WsMessage, Infallible>>();
+    let (server_tx, mut from_server) = socket::unbounded();
+    let server = tokio::spawn(serve_socket(
+        server_tx,
+        server_rx,
+        user_id,
+        TestSession::new_random_key(),
+        test.hub.clone(),
+        SpanContext::empty_context(),
+        SocketTimeouts::default(),
+        SocketLimits::default(),
+    ));
+
+    assert!(timeout(Duration::from_millis(75), from_server.next()).await.is_err());
+    let seen = test
+        .wait_event(
+            None,
+            |event| matches!(event, HubEvent::UserConnected { user_id: connected, .. } if *connected == user_id),
+        )
+        .await
+        .expect("the hub registers the connection");
+    assert_eq!(
+        text_json(&from_server.next().await.unwrap()),
+        serde_json::json!({"type": "connected", "userId": user_id})
+    );
+    assert_eq!(seen.lifecycle_of(user_id).len(), 1);
+
+    proxy.remove_toxic("slow").await;
+    drop(to_server);
+    timeout(WAIT_TIMEOUT, server).await.unwrap().unwrap();
 }
 
 #[test(serial = "hub-service")]

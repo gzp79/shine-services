@@ -37,7 +37,7 @@ fn drain_messages(rx: &mut mpsc::UnboundedReceiver<HubMessage>) -> Vec<String> {
 async fn a_subscribe_reaches_the_internal_subscribers_and_never_the_sockets() {
     let mut test = TestHub::default_from_env().await;
     let mut internal = test.hub.subscribe(vec![TopicKey::Stream]).await;
-    let (connection, mut socket) = test.connect_ping(Uuid::new_v4(), 8);
+    let (connection, mut socket) = test.connect_ping(Uuid::new_v4(), 8).await;
 
     test.hub
         .send_control(ControlCommand::SubscribeStream {
@@ -88,7 +88,7 @@ async fn a_subscribe_is_ordered_with_the_lifecycle_of_its_connection() {
     let mut test = TestHub::default_from_env().await;
     let user = Uuid::new_v4();
     let mut internal = test.hub.subscribe(vec![TopicKey::Hub, TopicKey::Stream]).await;
-    let (connection, _socket) = test.connect_ping(user, 8);
+    let (connection, _socket) = test.connect_ping(user, 8).await;
 
     test.hub
         .send_control(ControlCommand::SubscribeStream {
@@ -121,7 +121,7 @@ async fn a_subscribe_is_ordered_with_the_lifecycle_of_its_connection() {
 #[test(serial = "hub-service")]
 async fn the_hub_sends_stream_messages_to_a_connection_by_its_id() {
     let mut test = TestHub::default_from_env().await;
-    let (connection, mut socket) = test.connect_ping(Uuid::new_v4(), 8);
+    let (connection, mut socket) = test.connect_ping(Uuid::new_v4(), 8).await;
     test.wait_all_commands().await;
     let message = Arc::new(StreamMessage::Checkpoint {
         stream_id: TestStreamId::new_chat_with("s1"),
@@ -185,8 +185,8 @@ mod served {
         let user = Uuid::new_v4();
         let other_user = Uuid::new_v4();
         let (failed, kept) = (TestStreamId::new_chat(), TestStreamId::new_chat());
-        let (first, mut first_socket) = test.connect_ping(user, 32);
-        let (second, mut second_socket) = test.connect_ping(other_user, 32);
+        let (first, mut first_socket) = test.connect_ping(user, 32).await;
+        let (second, mut second_socket) = test.connect_ping(other_user, 32).await;
         test.wait_all_commands().await;
         test.stream_subscribe(first, user, &failed).await.unwrap();
         next_stream_message(&mut first_socket).await;
@@ -247,7 +247,7 @@ mod served {
         let mut test = create_test_hub().await;
         let user = Uuid::new_v4();
         let (chat, map) = (TestStreamId::new_chat(), TestStreamId::new_pixel_map());
-        let (connection, mut socket) = test.connect_ping(user, 32);
+        let (connection, mut socket) = test.connect_ping(user, 32).await;
         test.wait_all_commands().await;
 
         test.stream_subscribe(connection, user, &chat).await.unwrap();
@@ -294,7 +294,7 @@ mod served {
     async fn subscribing_again_syncs_the_connection_again_from_the_start() {
         let mut test = create_test_hub().await;
         let (user, id) = (Uuid::new_v4(), TestStreamId::new_chat());
-        let (connection, mut socket) = test.connect_ping(user, 32);
+        let (connection, mut socket) = test.connect_ping(user, 32).await;
         test.wait_all_commands().await;
         let send = |text: &str| {
             let hub = test.hub.clone();
@@ -333,7 +333,7 @@ mod served {
     async fn a_command_id_is_the_clients_own_so_a_repeated_one_gets_a_version_each() {
         let mut test = create_test_hub().await;
         let (user, id, command_id) = (Uuid::new_v4(), TestStreamId::new_chat(), Uuid::new_v4());
-        let (connection, mut socket) = test.connect_ping(user, 32);
+        let (connection, mut socket) = test.connect_ping(user, 32).await;
         test.wait_all_commands().await;
         test.stream_subscribe(connection, user, &id).await.unwrap();
         next_stream_message(&mut socket).await;
@@ -360,7 +360,7 @@ mod served {
         let test = create_test_hub().await;
         let user = Uuid::new_v4();
         let id = TestStreamId::new_chat();
-        let (connection, mut socket) = test.connect_ping(user, 32);
+        let (connection, mut socket) = test.connect_ping(user, 32).await;
         test.stream_subscribe(connection, user, &id).await.unwrap();
         next_stream_message(&mut socket).await;
         // Appends wait on this lock (reads do not), taken before the command so that the persistence cannot
@@ -404,7 +404,7 @@ mod served {
         let mut test = create_test_hub().await;
         let user = Uuid::new_v4();
         let id = TestStreamId::new_chat();
-        let (connection, mut socket) = test.connect_ping(user, 32);
+        let (connection, mut socket) = test.connect_ping(user, 32).await;
         test.wait_all_commands().await;
         test.stream_subscribe(connection, user, &id).await.unwrap();
         next_stream_message(&mut socket).await;
@@ -428,7 +428,7 @@ mod served {
     async fn a_subscribe_or_a_command_is_refused_with_its_reason() {
         let mut test = create_test_hub().await;
         let user = Uuid::new_v4();
-        let (connection, _socket) = test.connect_ping(user, 32);
+        let (connection, _socket) = test.connect_ping(user, 32).await;
         test.wait_all_commands().await;
         let hub = &test.hub;
         let id = TestStreamId::new_pixel_map();
@@ -480,7 +480,7 @@ mod served {
         .await;
         let user = Uuid::new_v4();
         let id = TestStreamId::new_chat();
-        let (connection, _socket) = test.connect_ping(user, 32);
+        let (connection, _socket) = test.connect_ping(user, 32).await;
         test.wait_all_commands().await;
         // Opened on the registry, not subscribed through the hub: no worker drains the inbox.
         test.stream_registry
@@ -510,7 +510,7 @@ mod served {
         let mut test = create_test_hub().await;
         let user = Uuid::new_v4();
         let id = TestStreamId::new_chat();
-        let (connection, mut socket) = test.connect_ping(user, 32);
+        let (connection, mut socket) = test.connect_ping(user, 32).await;
         test.wait_all_commands().await;
         test.stream_subscribe(connection, user, &id).await.unwrap();
         next_stream_message(&mut socket).await;
@@ -544,7 +544,7 @@ mod served {
         })
         .await;
         let user = Uuid::new_v4();
-        let (connection, _socket) = test.connect_ping(user, 32);
+        let (connection, _socket) = test.connect_ping(user, 32).await;
         test.wait_all_commands().await;
         let allowed = TestStreamId::new_chat_with("open");
         let refused = TestStreamId::new_chat_with("closed");
@@ -573,7 +573,7 @@ mod served {
 #[test(serial = "hub-service")]
 async fn a_hub_without_streams_refuses_them() {
     let test = TestHub::default_from_env().await;
-    let (connection, _socket) = test.connect_ping(Uuid::new_v4(), 8);
+    let (connection, _socket) = test.connect_ping(Uuid::new_v4(), 8).await;
     let id = TestStreamId::new_chat_with("s1");
 
     assert_eq!(

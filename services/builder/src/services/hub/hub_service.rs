@@ -33,7 +33,7 @@ use shine_infra::{
 use std::{sync::Arc, time::Duration};
 use thiserror::Error as ThisError;
 use tokio::{
-    sync::{mpsc, watch},
+    sync::{mpsc, oneshot, watch},
     task::JoinHandle,
 };
 use uuid::Uuid;
@@ -265,6 +265,57 @@ pub struct HubService {
     inner: Arc<Inner>,
 }
 
+/// A connection queued for registration with the hub.
+pub struct PendingConnection {
+    gateway: HubGateway,
+    user_id: Uuid,
+    connection_id: Uuid,
+    registered: oneshot::Receiver<Result<(), HubError>>,
+    armed: bool,
+}
+
+impl PendingConnection {
+    /// The id assigned to this connection before registration completes.
+    #[cfg(test)]
+    pub fn connection_id(&self) -> Uuid {
+        self.connection_id
+    }
+
+    /// Waits for registration to complete and returns the connection id.
+    ///
+    /// Dropping this future or the pending handle before successful completion queues cleanup.
+    pub async fn wait_until_registered(mut self) -> Result<Uuid, HubError> {
+        match (&mut self.registered).await {
+            Ok(Ok(())) => {
+                self.armed = false;
+                Ok(self.connection_id)
+            }
+            Ok(Err(err)) => {
+                self.armed = false;
+                Err(err)
+            }
+            Err(err) => Err(HubError::internal(err)),
+        }
+    }
+}
+
+impl Drop for PendingConnection {
+    fn drop(&mut self) {
+        if self.armed {
+            if let Err(err) = self.gateway.send_control(ControlCommand::DisconnectUser {
+                user_id: self.user_id,
+                connection_id: self.connection_id,
+                reason: DisconnectReason::Client,
+            }) {
+                tracing::warn!(
+                    "[{}] Failed to clean up cancelled connection registration: {err:#?}",
+                    self.user_id
+                );
+            }
+        }
+    }
+}
+
 impl HubService {
     pub fn builder(hub_config: HubConfig) -> HubServiceBuilder {
         HubServiceBuilder::new(hub_config)
@@ -308,14 +359,15 @@ impl HubService {
 
 /// Hub messaging operations
 impl HubService {
-    /// Requests a new connection for a user, superseding any prior one, and returns its id.
+    /// Queues a new connection for registration; await `wait_until_registered` before using the returned id.
     pub fn request_connect(
         &self,
         user_id: Uuid,
         session_key: SessionKey,
         socket_sender: SocketSender,
         topics: Vec<TopicKey>,
-    ) -> Result<Uuid, HubError> {
+    ) -> Result<PendingConnection, HubError> {
+        let (registered_tx, registered_rx) = oneshot::channel();
         let connection_id = Uuid::new_v4();
         self.send_control(ControlCommand::ConnectUser {
             user_id,
@@ -323,8 +375,15 @@ impl HubService {
             session_key,
             socket_sender,
             topics,
+            registered: Some(registered_tx),
         })?;
-        Ok(connection_id)
+        Ok(PendingConnection {
+            gateway: self.inner.gateway.clone(),
+            user_id,
+            connection_id,
+            registered: registered_rx,
+            armed: true,
+        })
     }
 
     /// Requests the end of a connection, only if `connection_id` still matches the user's active one. `Client`

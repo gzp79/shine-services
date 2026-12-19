@@ -86,7 +86,7 @@ async fn run_user_script(
         let stale = (!owned.is_empty()).then(|| owned[rng.below(owned.len() as u64) as usize]);
         match (rng.below(10), model.active) {
             (0..=3, _) | (_, None) => {
-                let (connection_id, rx) = TestHub::connect_ping_to(&hub, user_id, 8);
+                let (connection_id, rx) = TestHub::connect_ping_to(&hub, user_id, 8).await;
                 model.connect(connection_id);
                 owned.push(connection_id);
                 receivers.insert(connection_id, rx);
@@ -219,7 +219,7 @@ async fn same_user_contention_keeps_a_single_active_connection() {
                 let mut connections = vec![];
                 let (mut disconnected, mut forced) = (HashSet::new(), HashSet::new());
                 for _ in 0..ITERATIONS {
-                    let (connection_id, rx) = TestHub::connect_ping_to(&hub, user, 8);
+                    let (connection_id, rx) = TestHub::connect_ping_to(&hub, user, 8).await;
                     connections.push((connection_id, rx));
                     match rng.below(4) {
                         0 => {
@@ -325,7 +325,7 @@ async fn churn_under_traffic_stays_consistent() {
 
     // A slow client that never reads: the broadcast traffic must get it dropped as a slow consumer.
     let slow_user = Uuid::new_v4();
-    let (slow_connection, mut slow_rx) = TestHub::connect_ping_to(&hub, slow_user, 2);
+    let (slow_connection, mut slow_rx) = TestHub::connect_ping_to(&hub, slow_user, 2).await;
     let mut seen = test.wait_all_commands().await;
 
     let (stop_tx, stop_rx) = tokio::sync::watch::channel(false);
@@ -381,15 +381,15 @@ async fn churn_under_traffic_stays_consistent() {
                 for _ in 0..ITERATIONS {
                     let (connection_id, client) = match rng.below(3) {
                         0 => {
-                            let (connection_id, rx) = TestHub::connect_ping_to(&hub, user, 2);
+                            let (connection_id, rx) = TestHub::connect_ping_to(&hub, user, 2).await;
                             (connection_id, Client::Slow(rx))
                         }
                         1 => {
-                            let (connection_id, rx) = TestHub::connect_ping_to(&hub, user, 64);
+                            let (connection_id, rx) = TestHub::connect_ping_to(&hub, user, 64).await;
                             (connection_id, Client::Reader(rx.spawn_reader(connection_id)))
                         }
                         _ => {
-                            let (connection_id, rx) = TestHub::connect_ping_to(&hub, user, 64);
+                            let (connection_id, rx) = TestHub::connect_ping_to(&hub, user, 64).await;
                             (connection_id, Client::Reader(rx.spawn_reader(connection_id)))
                         }
                     };
@@ -491,10 +491,10 @@ async fn a_connect_on_another_instance_takes_the_user_over() {
 
     let user = Uuid::new_v4();
 
-    let (on_a, mut a_rx) = a.connect_ping(user, 8);
+    let (on_a, mut a_rx) = a.connect_ping(user, 8).await;
     a.wait_all_commands().await;
 
-    let (on_b, mut b_rx) = b.connect_ping(user, 8);
+    let (on_b, mut b_rx) = b.connect_ping(user, 8).await;
     let seen_b = b.wait_all_commands().await;
 
     // A learns about B's connect from the registry change notice.
@@ -550,7 +550,7 @@ async fn users_bouncing_between_instances_converge_to_the_registry() {
                 let mut disconnected = HashSet::new();
                 for _ in 0..ITERATIONS {
                     let instance = rng.below(2) as usize;
-                    let (connection_id, rx) = TestHub::connect_ping_to(&hubs[instance], user, 16);
+                    let (connection_id, rx) = TestHub::connect_ping_to(&hubs[instance], user, 16).await;
                     if rng.below(3) == 0 {
                         hubs[instance]
                             .request_disconnect(user, connection_id, DisconnectReason::Client)

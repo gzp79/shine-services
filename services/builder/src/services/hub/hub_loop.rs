@@ -1,5 +1,8 @@
 use crate::{
-    models::messages::{DisconnectReason, HubEvent, HubMessage, StreamEvent, StreamMessage},
+    models::{
+        messages::{DisconnectReason, HubEvent, HubMessage, StreamEvent, StreamMessage},
+        HubError,
+    },
     repositories::{command_inbox::redis::RedisCommandInboxDb, command_log::pg::PgCommandLogDb},
     services::{
         command_stream::StreamRegistry,
@@ -118,6 +121,7 @@ impl HubLoop {
                 session_key,
                 socket_sender,
                 topics,
+                registered,
             } => {
                 // Record the replacement in the registry first. If this fails, the previously
                 // active connection must stay intact and tracked, so return before tearing it down
@@ -129,6 +133,10 @@ impl HubLoop {
                     // connection, and keeping the old one would only get it dropped as inactive.
                     if !self.hub_registry.is_active(user_id, connection_id).await {
                         tracing::error!("[{user_id}] Failed to create hub connection: {err:#?}");
+                        socket_sender.close(DisconnectReason::DeadChannel);
+                        if let Some(registered) = registered {
+                            let _ = registered.send(Err(HubError::internal(err)));
+                        }
                         return true;
                     }
                     tracing::warn!("[{user_id}] Hub connection registered despite an error: {err:#?}");
@@ -157,6 +165,9 @@ impl HubLoop {
                     session_key,
                 })
                 .await;
+                if let Some(registered) = registered {
+                    let _ = registered.send(Ok(()));
+                }
                 true
             }
             ControlCommand::DisconnectUser { user_id, connection_id, reason } => {

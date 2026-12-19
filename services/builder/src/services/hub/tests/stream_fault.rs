@@ -67,7 +67,7 @@ async fn subscribing_while_postgres_is_gone_is_told_it_failed_and_works_after_it
     let _reset = toxiproxy.reset_guard().await;
     let mut test = hub(2).await;
     let (user, id) = (Uuid::new_v4(), TestStreamId::new_chat());
-    let (connection, mut socket) = test.connect_ping(user, 32);
+    let (connection, mut socket) = test.connect_ping(user, 32).await;
     test.wait_all_commands().await;
 
     let postgres = toxiproxy.proxy("postgres").await;
@@ -110,7 +110,7 @@ async fn subscribing_while_postgres_is_gone_for_a_moment_resumes_after_it_is_bac
     let _reset = toxiproxy.reset_guard().await;
     let mut test = hub(20).await;
     let (user, id) = (Uuid::new_v4(), TestStreamId::new_chat());
-    let (connection, mut socket) = test.connect_ping(user, 32);
+    let (connection, mut socket) = test.connect_ping(user, 32).await;
     test.wait_all_commands().await;
 
     let postgres = toxiproxy.proxy("postgres").await;
@@ -138,7 +138,7 @@ async fn a_command_while_redis_is_gone_is_refused_as_failed_and_the_stream_carri
     let _reset = toxiproxy.reset_guard().await;
     let mut test = hub(20).await;
     let (user, id) = (Uuid::new_v4(), TestStreamId::new_chat());
-    let (connection, mut socket) = test.connect_ping(user, 32);
+    let (connection, mut socket) = test.connect_ping(user, 32).await;
     test.wait_all_commands().await;
     test.stream_subscribe(connection, user, &id).await.unwrap();
     next_stream_message(&mut socket, Duration::from_secs(10))
