@@ -1,7 +1,7 @@
 import { type Detector, type DetectorHost, type RawEventType, rawEventTypes } from './detector';
 
 type Route = {
-    // Pointer and wheel events are scoped to the container; keys and focus belong to the window
+    // Pointer starts/moves and wheel are scoped to the container; pointer ends, keys and focus belong to the window
     target: 'container' | 'window';
     call(detector: Detector, ev: Event): void;
 };
@@ -9,8 +9,8 @@ type Route = {
 const routes: Record<RawEventType, Route> = {
     pointerdown: { target: 'container', call: (d, ev) => d.pointerdown?.(ev as PointerEvent) },
     pointermove: { target: 'container', call: (d, ev) => d.pointermove?.(ev as PointerEvent) },
-    pointerup: { target: 'container', call: (d, ev) => d.pointerup?.(ev as PointerEvent) },
-    pointercancel: { target: 'container', call: (d, ev) => d.pointercancel?.(ev as PointerEvent) },
+    pointerup: { target: 'window', call: (d, ev) => d.pointerup?.(ev as PointerEvent) },
+    pointercancel: { target: 'window', call: (d, ev) => d.pointercancel?.(ev as PointerEvent) },
     pointerenter: { target: 'container', call: (d, ev) => d.pointerenter?.(ev as PointerEvent) },
     pointerleave: { target: 'container', call: (d, ev) => d.pointerleave?.(ev as PointerEvent) },
     wheel: { target: 'container', call: (d, ev) => d.wheel?.(ev as WheelEvent) },
@@ -26,6 +26,7 @@ export class RawInput implements DetectorHost {
     private readonly removers: (() => void)[] = [];
     // pointerId to count map storing the number of detectors that hold the capture of each pointer
     private readonly captures = new Map<number, number>();
+    private readonly pointersStartedWithinContainer = new Set<number>();
     private savedTouchAction: string | null = null;
 
     // While off, the browser events reach no detector and no default is prevented
@@ -60,6 +61,10 @@ export class RawInput implements DetectorHost {
         }
     }
 
+    pointerStartedWithinContainer(pointerId: number): boolean {
+        return this.pointersStartedWithinContainer.has(pointerId);
+    }
+
     capturePointer(pointerId: number): void {
         const count = this.captures.get(pointerId) ?? 0;
         this.captures.set(pointerId, count + 1);
@@ -91,6 +96,7 @@ export class RawInput implements DetectorHost {
         for (const remove of this.removers) remove();
         this.removers.length = 0;
         this.captures.clear();
+        this.pointersStartedWithinContainer.clear();
         this.detectors = [];
         if (this.savedTouchAction !== null) {
             this.container.style.touchAction = this.savedTouchAction;
@@ -109,8 +115,13 @@ export class RawInput implements DetectorHost {
     }
 
     private dispatch(type: RawEventType, ev: Event): void {
+        const pointerEvent = ev as PointerEvent;
+        if (type === 'pointerup' || type === 'pointercancel') {
+            this.pointersStartedWithinContainer.delete(pointerEvent.pointerId);
+        }
         if (!this.enabled) return;
         const route = routes[type];
+        if (type === 'pointerdown') this.pointersStartedWithinContainer.add(pointerEvent.pointerId);
         for (const detector of this.detectors) route.call(detector, ev);
     }
 }

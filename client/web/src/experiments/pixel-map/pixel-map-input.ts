@@ -30,4 +30,5 @@ export const pixelMapSchema = schema<PixelMapInput>('pixel-map')
     .map(input.touch.finger.drag.delta, (s) => s.navigation.actions.pan)
     .map(input.touch.pinch.move, (s) => s.navigation.actions.pinch)
     .map(input.wheel.scroll, (s) => s.navigation.actions.zoomWheel)
+    .exclusiveGroup('touch-navigation', [input.touch.finger.drag, input.touch.pinch])
     .build();

@@ -34,6 +34,7 @@ export interface DetectorHost {
     readonly container: HTMLElement;
     capturePointer(pointerId: number): void;
     releasePointer(pointerId: number): void;
+    pointerStartedWithinContainer(pointerId: number): boolean;
 }
 
 export type OutputListener = (value: unknown) => void;

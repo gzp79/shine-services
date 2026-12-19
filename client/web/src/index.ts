@@ -75,11 +75,13 @@ export async function createRoutedScene(container: HTMLElement, config: SceneCon
     const runtime = new SceneRuntime(renderer, config.onError);
 
     let navigation = 0;
+    let disposed = false;
     async function navigate(): Promise<void> {
+        if (disposed) return;
         // The newest navigation wins: a scene that finishes loading after another navigation started is dropped.
         const current = ++navigation;
         const create = await loadScene(window.location.hash.replace('#', ''));
-        if (current !== navigation) return;
+        if (disposed || current !== navigation) return;
         runtime.run((runtime) =>
             create({
                 container,
@@ -91,22 +93,31 @@ export async function createRoutedScene(container: HTMLElement, config: SceneCon
         );
     }
 
+    const onHashChange = (): void => {
+        navigate().catch((error: unknown) => runtime.reportFatal(toError(error)));
+    };
+    window.addEventListener('hashchange', onHashChange);
+
     try {
         container.appendChild(renderer.domElement);
         await navigate();
     } catch (error) {
+        disposed = true;
+        window.removeEventListener('hashchange', onHashChange);
         const fatal = toError(error);
         runtime.reportFatal(fatal);
         throw fatal;
     }
 
-    // A navigation after startup can no longer reject createRoutedScene, so a failed load or rebuild is a
-    // runtime fault routed through the same channel as a live fault.
-    window.addEventListener('hashchange', () => {
-        navigate().catch((error: unknown) => runtime.reportFatal(toError(error)));
-    });
-
-    return handle(runtime);
+    return {
+        dispose: () => {
+            if (disposed) return;
+            disposed = true;
+            window.removeEventListener('hashchange', onHashChange);
+            runtime.dispose();
+        },
+        setInputEnabled: (enabled) => runtime.setInputEnabled(enabled)
+    };
 }
 
 function handle(runtime: SceneRuntime): SceneHandle {

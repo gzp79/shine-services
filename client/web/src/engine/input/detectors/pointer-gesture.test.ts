@@ -117,6 +117,28 @@ describe('PointerGesture', () => {
         expect(left!.detector.isActive()).toBe(false);
     });
 
+    it('does not start a press when a held button enters from outside the container', () => {
+        const [left] = attach({ button: 'left' });
+        pointer(window, 'pointerdown', { x: 10, buttons: 1 });
+        pointer(container, 'pointermove', { x: 20, buttons: 1 });
+        pointer(window, 'pointerup', { x: 20 });
+
+        expect(left!.log).toEqual([]);
+        expect(left!.detector.isActive()).toBe(false);
+    });
+
+    it('allows an additional button to start during an in-container chord', () => {
+        const [left, right] = attach({ button: 'left' }, { button: 'right' });
+        pointer(container, 'pointerdown', { x: 0, buttons: 1 });
+        pointer(container, 'pointermove', { x: far, buttons: 1 });
+        pointer(container, 'pointermove', { x: far, y: 5, buttons: 3 });
+        pointer(container, 'pointermove', { x: far, y: 5, buttons: 1 });
+        pointer(container, 'pointerup', { x: far, y: 5 });
+
+        expect(names(left!.log)).toContain('drag.start');
+        expect(names(right!.log)).toContain('tap');
+    });
+
     it('follows two simultaneous presses of different buttons independently (chord)', () => {
         const [left, right] = attach({ button: 'left' }, { button: 'right' });
         pointer(container, 'pointerdown', { x: 0, y: 0 });

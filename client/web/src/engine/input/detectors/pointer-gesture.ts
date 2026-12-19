@@ -41,7 +41,7 @@ class PointerGestureDetector extends DetectorBase {
     pointermove(ev: PointerEvent): void {
         if (ev.pointerType === 'touch') return;
         if (this.pointerId === null) {
-            if (this.isDown(ev)) this.begin(ev);
+            if (this.isDown(ev) && this.host.pointerStartedWithinContainer(ev.pointerId)) this.begin(ev);
         } else if (ev.pointerId === this.pointerId) {
             if (this.isDown(ev)) this.press.move(position(ev));
             else this.finish(ev);

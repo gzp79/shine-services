@@ -62,16 +62,37 @@ describe('RawInput', () => {
         ];
         raw.attach(detectors);
 
-        for (const type of ['pointerdown', 'pointermove', 'pointerup', 'pointercancel']) {
+        for (const type of ['pointerdown', 'pointermove']) {
             expect(listenerCount(onContainer, type)).toBe(1);
         }
-        // the presses cancel on blur, so that is shared too; nobody asked for keys or the wheel
-        expect(listenerCount(onWindow, 'blur')).toBe(1);
+        for (const type of ['pointerup', 'pointercancel', 'blur']) {
+            expect(listenerCount(onWindow, type)).toBe(1);
+        }
+        // nobody asked for keys or the wheel
         for (const type of ['keydown', 'keyup']) {
             expect(listenerCount(onWindow, type)).toBe(0);
         }
         expect(listenerCount(onContainer, 'wheel')).toBe(0);
         onWindow.mockRestore();
+    });
+
+    it('tracks container pointer origins until they end outside', () => {
+        raw.attach([pointerGesture('left').create(raw)]);
+        pointer(container, 'pointerdown', { id: 7 });
+        expect(raw.pointerStartedWithinContainer(7)).toBe(true);
+
+        pointer(window, 'pointerup', { id: 7 });
+        expect(raw.pointerStartedWithinContainer(7)).toBe(false);
+    });
+
+    it('clears pointer origins on release while disabled', () => {
+        raw.attach([pointerGesture('left').create(raw)]);
+        pointer(container, 'pointerdown', { id: 7 });
+        raw.enabled = false;
+
+        pointer(window, 'pointerup', { id: 7 });
+
+        expect(raw.pointerStartedWithinContainer(7)).toBe(false);
     });
 
     it('scopes keys and focus to the window and pointers to the container', () => {
