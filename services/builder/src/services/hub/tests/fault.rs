@@ -210,13 +210,24 @@ async fn an_outage_keeps_live_connections_and_rejects_new_ones() {
     let proxy = toxiproxy.proxy("redis").await;
     proxy.set_enabled(false).await;
     let new_user = Uuid::new_v4();
-    let (_rejected, mut rejected_rx) = test.connect_ping(new_user, 8).await;
-    let during = test.wait_event(Some(tick * 10), |_| true).await;
-    assert!(during.is_none(), "nothing may change during the outage: {during:?}");
+    let (rejected_sender, rejected_receiver) = crate::services::socket_channel(8);
+    let rejected = test
+        .hub
+        .request_connect(
+            new_user,
+            TestSession::new_random_key(),
+            rejected_sender,
+            vec![TopicKey::Ping],
+        )
+        .unwrap();
+    let mut rejected_rx = TestEgress::new(rejected_receiver);
     assert!(
-        rejected_rx.next().await.is_none(),
+        rejected.wait_until_registered().await.is_err(),
         "a connect during the outage is rejected"
     );
+    assert!(rejected_rx.next().await.is_none(), "the rejected socket is closed");
+    let during = test.wait_event(Some(tick * 10), |_| true).await;
+    assert!(during.is_none(), "nothing may change during the outage: {during:?}");
     proxy.set_enabled(true).await;
 
     // After the outage the ticks succeed again and the live connection is still there.

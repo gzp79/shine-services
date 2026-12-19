@@ -828,13 +828,7 @@ async fn a_refused_socket_closes_without_waiting_for_a_peer_close() {
 #[test]
 async fn a_refused_socket_with_a_gone_peer_ends() {
     let (server_tx, from_server) = socket::unbounded::<WsMessage>();
-    refuse_socket(
-        server_tx,
-        Uuid::nil(),
-        &AdmissionError::Full,
-        SocketTimeouts::default(),
-    )
-    .await;
+    refuse_socket(server_tx, Uuid::nil(), &AdmissionError::Full, SocketTimeouts::default()).await;
     assert_eq!(
         from_server.collect::<Vec<_>>().await,
         [close(close_code::AGAIN, "full")]
@@ -853,5 +847,8 @@ async fn a_refused_socket_closes_without_waiting_for_a_silent_peer() {
     )
     .await
     .expect("the refused socket waited for the silent peer");
-    assert_eq!(from_server.collect::<Vec<_>>().await, [close(close_code::AGAIN, "full")]);
+    assert_eq!(
+        from_server.collect::<Vec<_>>().await,
+        [close(close_code::AGAIN, "full")]
+    );
 }
