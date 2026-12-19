@@ -205,6 +205,18 @@ describe('RawInput', () => {
             expect(probe.events).toEqual(['pointercancel']);
         });
 
+        it('ignores a bubbled capture loss from a child when moving capture to the container', () => {
+            const probe = new Probe({}, ['pointercancel']);
+            const child = document.createElement('canvas');
+            container.append(child);
+            raw.attach([probe]);
+            raw.capturePointer(5);
+
+            pointer(child, 'lostpointercapture', { id: 5 });
+
+            expect(probe.events).toEqual([]);
+        });
+
         it('does not treat the capture it released itself as a cancel', () => {
             const probe = new Probe({}, ['pointercancel']);
             raw.attach([probe]);

@@ -64,6 +64,7 @@ export class RawInput implements DetectorHost {
         // A capture the browser took back ends the press as if it was cancelled
         if (detectors.some((d) => typeof d.pointercancel === 'function')) {
             this.add(this.container, 'lostpointercapture', (ev) => {
+                if (ev.target !== this.container) return;
                 const id = (ev as PointerEvent).pointerId;
                 if (!this.captures.delete(id)) return;
                 this.dispatch('pointercancel', ev);
