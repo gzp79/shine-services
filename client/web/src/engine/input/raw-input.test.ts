@@ -107,7 +107,7 @@ describe('RawInput', () => {
         expect(probe.events).toEqual(['keydown', 'blur', 'pointerdown']);
     });
 
-    it('prevents the context menu only while a right-button detector exists', () => {
+    it('prevents the context menu only while enabled with a right-button detector', () => {
         const menu = () => {
             const ev = new Event('contextmenu', { cancelable: true });
             container.dispatchEvent(ev);
@@ -121,9 +121,13 @@ describe('RawInput', () => {
         raw = new RawInput(container);
         raw.attach([pointerGesture('right').create(raw)]);
         expect(menu()).toBe(true);
+        raw.enabled = false;
+        expect(menu()).toBe(false);
+        raw.enabled = true;
+        expect(menu()).toBe(true);
     });
 
-    it('turns touch scrolling off only for touch detectors, and restores it on dispose', () => {
+    it('toggles touch scrolling with enabled and restores the original style on dispose', () => {
         container.style.touchAction = 'pan-y';
         raw.attach([pointerGesture('left').create(raw)]);
         expect(container.style.touchAction).toBe('pan-y');
@@ -132,8 +136,14 @@ describe('RawInput', () => {
         raw = new RawInput(container);
         raw.attach([touchGesture().create(raw)]);
         expect(container.style.touchAction).toBe('none');
-        raw.dispose();
+        raw.enabled = false;
         expect(container.style.touchAction).toBe('pan-y');
+        container.style.touchAction = 'manipulation';
+        raw.enabled = true;
+        expect(container.style.touchAction).toBe('none');
+        raw.enabled = false;
+        raw.dispose();
+        expect(container.style.touchAction).toBe('manipulation');
     });
 
     it('stops delivering events after dispose', () => {

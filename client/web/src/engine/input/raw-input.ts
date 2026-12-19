@@ -28,9 +28,27 @@ export class RawInput implements DetectorHost {
     private readonly captures = new Map<number, number>();
     private readonly pointersStartedWithinContainer = new Set<number>();
     private savedTouchAction: string | null = null;
+    private blocksTouchScroll = false;
 
     // While off, the browser events reach no detector and no default is prevented
-    enabled = true;
+    private _enabled = true;
+
+    get enabled(): boolean {
+        return this._enabled;
+    }
+
+    set enabled(value: boolean) {
+        if (this._enabled === value) return;
+        this._enabled = value;
+        if (!this.blocksTouchScroll) return;
+        if (value) {
+            this.savedTouchAction = this.container.style.touchAction;
+            this.container.style.touchAction = 'none';
+        } else {
+            this.container.style.touchAction = this.savedTouchAction!;
+            this.savedTouchAction = null;
+        }
+    }
 
     constructor(readonly container: HTMLElement) {}
 
@@ -53,9 +71,12 @@ export class RawInput implements DetectorHost {
         }
 
         if (detectors.some((d) => d.suppressContextMenu)) {
-            this.add(this.container, 'contextmenu', (ev) => ev.preventDefault());
+            this.add(this.container, 'contextmenu', (ev) => {
+                if (this.enabled) ev.preventDefault();
+            });
         }
-        if (detectors.some((d) => d.blocksTouchScroll)) {
+        this.blocksTouchScroll = detectors.some((d) => d.blocksTouchScroll);
+        if (this.blocksTouchScroll && this.enabled) {
             this.savedTouchAction = this.container.style.touchAction;
             this.container.style.touchAction = 'none';
         }
@@ -102,6 +123,7 @@ export class RawInput implements DetectorHost {
             this.container.style.touchAction = this.savedTouchAction;
             this.savedTouchAction = null;
         }
+        this.blocksTouchScroll = false;
     }
 
     private listen(type: RawEventType): void {
