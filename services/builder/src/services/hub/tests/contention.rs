@@ -2,7 +2,7 @@
 //! one Redis registry.
 
 use crate::{
-    models::messages::{DisconnectReason, HubEvent, TopicKey},
+    models::messages::{DisconnectReason, HubEvent},
     services::HubService,
     testing::{
         hub::{EgressState, HubEvents, Lifecycle, TestEgress, TestHub},
@@ -367,7 +367,7 @@ async fn churn_under_traffic_stays_consistent() {
         })
     };
 
-    // Several sockets per user race, with drained clients on and off the Hub topic and slow ones.
+    // Several sockets per user race, with drained clients and slow ones.
     let tasks: Vec<JoinHandle<_>> = users
         .iter()
         .enumerate()
@@ -385,8 +385,7 @@ async fn churn_under_traffic_stays_consistent() {
                             (connection_id, Client::Slow(rx))
                         }
                         1 => {
-                            let (connection_id, rx) =
-                                TestHub::connect_to(&hub, user, 64, vec![TopicKey::Ping, TopicKey::Hub], None);
+                            let (connection_id, rx) = TestHub::connect_ping_to(&hub, user, 64);
                             (connection_id, Client::Reader(rx.spawn_reader(connection_id)))
                         }
                         _ => {

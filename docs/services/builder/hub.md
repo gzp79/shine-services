@@ -6,7 +6,7 @@
 
 The hub tracks connections and routes messages to them. Within one instance, a serial command loop is the sole writer of connection state; a `connection_id` makes stale disconnects harmless. Redis applies last-write-wins across instances, which notify and reconcile with one another rather than sharing a global command loop. This is a resource-abuse mitigation, not a global single-connection guarantee: two instances can briefly serve the same user until the other instance observes the registry change. Session and registry checks are periodic, so invalidation is eventually observed, not instantaneous.
 
-Message delivery does not pass through the command loop: the gateway writes directly to each connection's bounded socket queue. The loop serializes lifecycle changes and stream-subscription events. The bus has three topics: `Hub` for connection lifecycle, `Stream` for stream events and worker messages, and `Ping` for the optional ping path. Stream behavior is detailed in [Command Streams](command-stream.md); admission and per-socket budgets are in [Hub Load Protection](hub-load-protection.md).
+Message delivery does not pass through the command loop: the gateway writes directly to each connection's bounded socket queue. The loop serializes lifecycle changes and stream-subscription events. The bus has three topics: `Hub` for internal lifecycle subscribers, `Stream` for stream events and worker messages, and `Ping` for WebSocket ping delivery. Stream behavior is detailed in [Command Streams](command-stream.md); admission and per-socket budgets are in [Hub Load Protection](hub-load-protection.md).
 
 ## Architecture
 
@@ -67,7 +67,6 @@ flowchart TB
     BG -- "registry change, tick results" --> CQ
     L -- "HubEvent" --> BUS
     BUS -- "Hub topic events" --> BG
-    L -- "broadcast HubEvent to matching socket topics" --> CN
     L -- "StreamEvent" --> BUS
     BUS -- "Stream topic events" --> DISP
     DISP -- "subscribe / start" --> REG
@@ -97,7 +96,7 @@ flowchart TB
 
 A subscribe has two steps. The registry `open` runs at once on the receive task: it authorizes the stream and refuses with `streamSubscribeFailed`. The `Subscribed` event follows through the control queue, so the loop orders it after the connection's own `ConnectUser`, and drops it when the connection is already gone; the dispatcher then starts or joins the worker. An unsubscribe is the same pair, `close` and `Unsubscribed`.
 
-Lifecycle events are published to internal consumers and broadcast to sockets subscribed to the `Hub` topic, but are not converted into client protocol frames.
+The `Hub` topic carries lifecycle events to internal consumers. WebSocket topic delivery uses `Ping`.
 
 ### Stream delivery
 
@@ -160,11 +159,11 @@ flowchart TD
 
 ### Topics
 
-A message on the bus has exactly one topic. A connection declares its topics when it connects (the WS route uses `Hub` and `Ping`) and receives broadcast messages only for those topics. Internal tasks subscribe to topics in the same way. Stream worker egress is addressed by `connection_id` and does not rely on the socket subscribing to the `Stream` topic.
+A message on the bus has exactly one topic. WebSockets declare `Ping` at connect time for ping delivery. Internal tasks subscribe to `Hub` for lifecycle events and `Stream` for stream events. Stream workers target connections by `connection_id`.
 
 | Topic | Message | Carries |
 |---|---|---|
-| `Hub` | `HubEvent` | Connection lifecycle events. `Shutdown` is published to internal subscribers only; sockets close directly. |
+| `Hub` | `HubEvent` | Connection lifecycle events for internal subscribers. |
 | `Stream` | `StreamEvent`, `StreamMessage` | Internal subscribe/unsubscribe events use this topic. `StreamMessage` carries the topic tag but worker egress targets a connection directly. See [Command Streams](command-stream.md). |
 | `Ping` | `PingEvent` | A client-chosen `id`, delivered to one user or to every connection subscribed to the topic. |
 
@@ -229,7 +228,7 @@ flowchart LR
 
 ### Lifecycle events
 
-The loop emits lifecycle `HubEvent`s (defined in `models/messages/hub.rs`) for connection changes. Stream subscription and stream failure paths use internal `StreamEvent`s or direct stream messages instead; they are not lifecycle events. Lifecycle events carry the connection identity that lets a consumer distinguish a supersede from a same-connection renewal.
+The loop emits lifecycle `HubEvent`s (defined in `models/messages/hub.rs`) for connection changes. Each event carries the connection identity that lets internal consumers distinguish a supersede from a same-connection renewal. Stream subscriptions and failures use `StreamEvent`s or direct stream messages.
 
 | Event | Payload | Emitted when |
 |---|---|---|
@@ -239,11 +238,11 @@ The loop emits lifecycle `HubEvent`s (defined in `models/messages/hub.rs`) for c
 
 `reason` is a `DisconnectReason`. `Client` is a disconnect the client asked for; every other reason is a *drop*, counted in `hub_connections_dropped`. The reason of every end is also told to the socket, see [Ending a connection](#ending-a-connection). Shutdown is different: the loop publishes `Shutdown`, closes sockets, and clears subscribers rather than publishing one `UserDisconnected` per socket.
 
-Lifecycle events are published to the `Hub` topic. Internal subscribers receive them losslessly; connections receive topic-matching events through their bounded socket queues. `Shutdown` is internal-only, because sockets are closed directly. The bus has two classes of recipient:
+When a connection is removed, the hub closes its socket with the `DisconnectReason`, updates the registry, and publishes a `UserDisconnected` event on the `Hub` topic. Internal subscribers receive that event losslessly and update their connection trackers. The bus has two classes of recipient:
 
 | Recipient class | Channel | On lag | Why |
 |---|---|---|---|
-| `Connections` (addressable clients) | bounded queue of a `SocketReceiver`, handed in at connect time | reported dead → pruned | A slow client must not stall the hub; dropping it is correct. |
+| `Connections` (addressable clients) | bounded queue of a `SocketReceiver`, addressed by connection or topic when applicable | reported dead → pruned | A slow client must not stall the hub; dropping it is correct. |
 | `Subscribers` (internal tasks) | unbounded `mpsc`, lossless | never dropped | A dropped `UserConnected`/`UserDisconnected` would corrupt a task's connection tracker forever. |
 
 ### Event fan-out to tasks

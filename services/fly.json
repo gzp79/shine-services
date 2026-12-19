@@ -1,6 +1,6 @@
 {
   "app": "shine-app",
-  "primary_region": "cdg",
+  "primary_region": "fra",
 
   "build": {
     "image": "%DOCKER_IMAGE%"

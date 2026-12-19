@@ -37,7 +37,7 @@ fn drain_messages(rx: &mut mpsc::UnboundedReceiver<HubMessage>) -> Vec<String> {
 async fn a_subscribe_reaches_the_internal_subscribers_and_never_the_sockets() {
     let mut test = TestHub::default_from_env().await;
     let mut internal = test.hub.subscribe(vec![TopicKey::Stream]).await;
-    let (connection, mut socket) = test.connect(Uuid::new_v4(), 8, vec![TopicKey::Hub, TopicKey::Ping], None);
+    let (connection, mut socket) = test.connect_ping(Uuid::new_v4(), 8);
 
     test.hub
         .send_control(ControlCommand::SubscribeStream {
@@ -57,10 +57,8 @@ async fn a_subscribe_reaches_the_internal_subscribers_and_never_the_sockets() {
         drain_messages(&mut internal),
         vec!["subscribed:chat:s1".to_string(), "unsubscribed:chat:s1".to_string()]
     );
-    // The socket got the lifecycle event of its own connection, and nothing about the streams.
-    while let Ok(message) = socket.try_recv() {
-        assert!(matches!(message, HubMessage::Hub(_)), "{message:?}");
-    }
+    // Stream events are internal; neither they nor lifecycle events enter the socket queue.
+    assert!(socket.try_recv().is_err());
 }
 
 #[test(serial = "hub-service")]

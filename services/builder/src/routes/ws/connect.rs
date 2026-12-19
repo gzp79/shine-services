@@ -588,7 +588,7 @@ fn open_connection(
     socket_sender: SocketSender,
 ) -> Option<Uuid> {
     link_span(&Span::current(), span_context);
-    match hub_service.request_connect(user_id, session_key, socket_sender, vec![TopicKey::Hub, TopicKey::Ping]) {
+    match hub_service.request_connect(user_id, session_key, socket_sender, vec![TopicKey::Ping]) {
         Ok(connection_id) => {
             Span::current().record("ws.connection_id", display(connection_id));
             Some(connection_id)

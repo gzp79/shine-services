@@ -126,7 +126,7 @@ async fn client_close_while_connect_is_queued_is_not_a_drop() {
     let mut test = TestHub::default_from_env().await;
 
     // The socket closes before the hub has even processed its connect, as a ws client that goes away
-    // right after the upgrade. Off the Hub topic, nothing is sent to it in between.
+    // right after the upgrade.
     let user = Uuid::new_v4();
     let (connection, rx) = test.connect_ping(user, 8);
     drop(rx);
@@ -141,26 +141,41 @@ async fn client_close_while_connect_is_queued_is_not_a_drop() {
     );
     assert!(seen.drops().is_empty());
 
-    // On the Hub topic its own UserConnected broadcast finds the closed channel: the same client
-    // close is counted as a dead channel. A ws socket avoids this by keeping its egress open until the hub
-    // releases it.
     let hub_user = Uuid::new_v4();
-    let (hub_connection, hub_rx) = test.connect(hub_user, 8, vec![TopicKey::Hub], None);
-    drop(hub_rx);
+    let (hub_connection, mut hub_rx) = test.connect(hub_user, 8, vec![TopicKey::Hub], None);
+    let seen = test.wait_all_commands().await;
+    assert_eq!(seen.lifecycle_of(hub_user), [Lifecycle::Connected(hub_connection)]);
+    assert!(
+        hub_rx.try_recv().is_err(),
+        "lifecycle events must not enter socket queues"
+    );
+
+    let other_user = Uuid::new_v4();
+    let (other_connection, _other_rx) = test.connect_ping(other_user, 8);
+    let seen = test.wait_all_commands().await;
+    assert_eq!(seen.lifecycle_of(other_user), [Lifecycle::Connected(other_connection)]);
+    assert!(
+        hub_rx.try_recv().is_err(),
+        "other connections' lifecycle events must not enter socket queues"
+    );
+
     test.hub
         .request_disconnect(hub_user, hub_connection, DisconnectReason::Client)
         .unwrap();
+    test.hub
+        .request_disconnect(other_user, other_connection, DisconnectReason::Client)
+        .unwrap();
     let seen = test.wait_all_commands().await;
 
+    assert_eq!(seen.lifecycle_of(hub_user), [Lifecycle::Disconnected(hub_connection)]);
     assert_eq!(
-        seen.lifecycle_of(hub_user),
-        [
-            Lifecycle::Connected(hub_connection),
-            Lifecycle::Disconnected(hub_connection),
-        ]
+        seen.lifecycle_of(other_user),
+        [Lifecycle::Disconnected(other_connection)]
     );
-    assert_eq!(seen.drops(), BTreeMap::from([(DisconnectReason::DeadChannel, 1)]));
-    test.assert_consistent([user, hub_user], &HashMap::new()).await;
+    assert!(seen.drops().is_empty());
+    hub_rx.drain().assert_closed();
+    test.assert_consistent([user, hub_user, other_user], &HashMap::new())
+        .await;
 }
 
 #[test(serial = "hub-service")]
