@@ -1,13 +1,19 @@
-import type { StreamHub } from '#stream-client';
 import init from '#wasm';
 import wasmUrl from '#wasm-bin';
 import { WebGPURenderer } from 'three/webgpu';
+import type { StreamHub } from '../../stream-client';
 import type { AssetCatalogBuilder } from './engine/assets/catalog';
 import { RendererUnavailableError, hasRenderBackend } from './engine/compositor/render-backend';
 import { SceneRuntime } from './engine/scene-runtime';
 import { loadScene, scenes } from './scene-registry';
 
-export type { ConnectionState, DisconnectInfo, StreamHub, StreamListener, StreamSubscription } from '#stream-client';
+export type {
+    ConnectionState,
+    DisconnectInfo,
+    StreamHub,
+    StreamListener,
+    StreamSubscription
+} from '../../stream-client';
 
 export interface SceneHandle {
     dispose(): void;
