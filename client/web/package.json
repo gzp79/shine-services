@@ -27,6 +27,7 @@
         "post:wasm": "node -e \"require('fs').copyFileSync('pkg/shine_game.d.ts', 'src/wasm-types/shine_game.d.ts')\""
     },
     "dependencies": {
+        "fflate": "^0.8.4",
         "lil-gui": "^0.20.0",
         "three": "^0.184.0"
     },

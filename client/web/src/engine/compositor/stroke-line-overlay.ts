@@ -1,5 +1,5 @@
 import * as THREE from 'three';
-import type { RenderOverlay } from './render-context';
+import type { RenderLayer } from './render-layer';
 
 /**
  * Renders an interleaved NDC [x0,y0,x1,y1,...] point path as a Three.js line
@@ -8,11 +8,12 @@ import type { RenderOverlay } from './render-context';
  * NDC convention: center=(0,0), x right, y up, range [-1,1].
  * The ortho camera maps that range directly to clip space, so no extra math needed.
  *
- * Usage: register with renderContext.addOverlay(strokeLine).
+ * Use as a render layer after the main scene.
  */
-export class StrokeLineOverlay implements RenderOverlay {
+export class StrokeLineOverlay implements RenderLayer {
     readonly scene: THREE.Scene;
     readonly camera: THREE.OrthographicCamera;
+    readonly clearDepth = false;
     private readonly geometry: THREE.BufferGeometry;
     private readonly positions: Float32Array;
     private readonly posAttr: THREE.BufferAttribute;

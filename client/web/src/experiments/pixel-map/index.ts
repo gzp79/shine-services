@@ -97,7 +97,7 @@ export class PixelMapExperiment extends Experiment {
     override frame(dt: number): void {
         this.orthoSystem.update(dt);
         this.onUpdate(dt);
-        this.renderContext.render(this.ortho.camera, dt);
+        this.renderContext.render([{ scene: this.scene, camera: this.ortho.camera }], dt);
     }
 
     protected override onUpdate(dt: number): void {

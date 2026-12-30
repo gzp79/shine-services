@@ -1,52 +1,30 @@
-import * as THREE from 'three';
 import { WebGPURenderer } from 'three/webgpu';
 import { PerformanceMetrics } from './performance-metrics';
-
-export interface RenderOverlay {
-    readonly scene: THREE.Scene;
-    readonly camera: THREE.Camera;
-}
+import type { RenderLayer } from './render-layer';
 
 export type RenderContextOptions = {
-    setupScene?: boolean;
     showMetrics?: boolean;
 };
 
 export class RenderContext {
-    readonly scene: THREE.Scene;
     readonly renderer: WebGPURenderer;
     readonly domElement: HTMLElement;
     private readonly resizeObserver: ResizeObserver;
-    private readonly overlays: RenderOverlay[] = [];
     private readonly metrics: PerformanceMetrics | null;
     private _width: number;
     private _height: number;
-    private readonly canvas: HTMLCanvasElement;
 
     constructor(container: HTMLElement, renderer: WebGPURenderer, options?: RenderContextOptions) {
-        const setupScene = options?.setupScene ?? true;
         this.metrics = options?.showMetrics ? new PerformanceMetrics(renderer) : null;
 
         this.domElement = container;
         this.renderer = renderer;
-        this.canvas = renderer.domElement;
 
         const width = container.clientWidth;
         const height = container.clientHeight;
         this._width = width;
         this._height = height;
         renderer.setSize(width, height);
-
-        this.scene = new THREE.Scene();
-
-        if (setupScene) {
-            this.scene.background = new THREE.Color(0x1a1a2e);
-            const ambient = new THREE.AmbientLight(0xffffff, 0.6);
-            this.scene.add(ambient);
-            const directional = new THREE.DirectionalLight(0xffffff, 0.8);
-            directional.position.set(1000, -500, 3000);
-            this.scene.add(directional);
-        }
 
         this.resizeObserver = new ResizeObserver(() => {
             const w = container.clientWidth;
@@ -74,21 +52,18 @@ export class RenderContext {
         this.metrics?.setVisible(visible);
     }
 
-    addOverlay(overlay: RenderOverlay): void {
-        this.overlays.push(overlay);
-    }
-
-    removeOverlay(overlay: RenderOverlay): void {
-        const i = this.overlays.indexOf(overlay);
-        if (i !== -1) this.overlays.splice(i, 1);
-    }
-
-    render(camera: THREE.Camera, deltaTime: number): void {
-        this.renderer.render(this.scene, camera);
-        if (this.overlays.length) {
+    render(layers: readonly RenderLayer[], deltaTime: number): void {
+        const { autoClear } = this.renderer;
+        try {
             this.renderer.autoClear = false;
-            for (const o of this.overlays) this.renderer.render(o.scene, o.camera);
-            this.renderer.autoClear = true;
+            for (let i = 0; i < layers.length; i++) {
+                const layer = layers[i];
+                if (i === 0) this.renderer.clear(true, true, true);
+                else if (layer.clearDepth) this.renderer.clearDepth();
+                this.renderer.render(layer.scene, layer.camera);
+            }
+        } finally {
+            this.renderer.autoClear = autoClear;
         }
         this.metrics?.update(deltaTime);
     }

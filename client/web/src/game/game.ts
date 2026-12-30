@@ -1,93 +1,87 @@
 import { AssetStore } from '../engine/assets/asset-store';
 import { DebugPanel } from '../engine/compositor/debug-panel';
 import { RenderContext } from '../engine/compositor/render-context';
-import { type InputSystem, inputSystem } from '../engine/input/input-system';
 import { TextSpriteFactory } from '../engine/resources/text-sprite';
 import type { Scene, SceneContext } from '../engine/scene';
-import { RtsCamera } from './avatar/rts-camera';
-import { WorldCursor } from './avatar/world-cursor';
-import type { GameSystem } from './game-system';
-import { desktopSchema, touchSchema } from './input-schemas';
-import { InputState } from './input-state';
-import { CameraFollowCursorSystem } from './systems/camera-follow-cursor-system';
-import { CameraViewportSystem } from './systems/camera-viewport-system';
-import { ClearInputStateSystem } from './systems/clear-input-state-system';
-import { CursorDriveSystem } from './systems/cursor-drive-system';
-import { SelectionSystem } from './systems/selection-system';
-import { WorldReferenceSystem } from './systems/world-reference-system';
-import { GameWorld } from './world/world';
+import { sleep } from '../engine/utils/async';
+import { GameStage } from './game-stage';
+import { LoadingStage } from './loading/loading-stage';
+import { WorldStage } from './stages/world-stage';
 
 export class Game implements Scene {
-    private readonly events: EventTarget;
-    private readonly renderContext: RenderContext;
-    private readonly inputSystem: InputSystem<InputState>;
-    private readonly inputState: InputState;
-    private readonly camera: RtsCamera;
-    private readonly worldCursor: WorldCursor;
-    private readonly debugPanel: DebugPanel;
-    private readonly world: GameWorld;
-    private readonly assets: AssetStore;
-    private readonly textSprites: TextSpriteFactory;
-    private readonly systems: GameSystem[] = [];
+    readonly container: HTMLElement;
+    readonly events = new EventTarget();
+    readonly renderContext: RenderContext;
+    readonly debugPanel: DebugPanel;
+    readonly assets: AssetStore;
+    readonly textSprites = new TextSpriteFactory();
+
+    private stage: GameStage;
+    private inputEnabled = true;
+    private disposed = false;
 
     constructor(context: SceneContext) {
         const { container, renderer, catalogBuilder } = context;
-        if (!container.hasAttribute('tabindex')) {
-            container.tabIndex = 0;
-        }
+        this.container = container;
+        if (!container.hasAttribute('tabindex')) container.tabIndex = 0;
         container.style.outline = 'none';
         container.focus();
 
-        // Register resources
-        this.events = new EventTarget();
         this.renderContext = new RenderContext(container, renderer, { showMetrics: true });
         this.debugPanel = new DebugPanel(container);
-
-        this.camera = new RtsCamera(this.events);
-        this.worldCursor = new WorldCursor(this.renderContext.scene, this.events);
-        this.textSprites = new TextSpriteFactory();
-        this.world = new GameWorld(this.textSprites, this.events, this.debugPanel);
         this.assets = new AssetStore(catalogBuilder);
-
-        this.inputState = new InputState();
-        this.inputSystem = inputSystem(this.inputState).schema(desktopSchema).schema(touchSchema).build(container);
-
-        this.worldCursor.showMesh = true;
-        const controls = this.debugPanel.scope('Controls');
-        controls.add(this.worldCursor, 'showMesh').name('Show World Cursor');
-
-        // Register systems in execution order
-        this.systems.push(new CameraViewportSystem(this.camera, this.renderContext));
-        this.systems.push(new CursorDriveSystem(this.worldCursor, this.inputState, this.camera));
-        this.systems.push(new CameraFollowCursorSystem(this.camera, this.worldCursor, this.events));
-        this.systems.push(new WorldReferenceSystem(this.worldCursor, this.world, this.events, this.debugPanel));
-        this.systems.push(new SelectionSystem(this.world, this.inputState, this.camera, this.debugPanel));
-        this.systems.push(new ClearInputStateSystem(this.inputState));
-
-        // Add world to scene
-        this.renderContext.scene.add(this.world.group);
+        this.stage = new LoadingStage(
+            this,
+            [
+                async (progress): Promise<void> => {
+                    progress(0.2);
+                    await sleep(1000);
+                },
+                async (progress): Promise<void> => {
+                    progress(0.4);
+                    await sleep(1000);
+                },
+                async (progress): Promise<void> => {
+                    progress(0.8);
+                    await sleep(3000);
+                },
+                async (progress): Promise<void> => {
+                    progress(1.0);
+                    await sleep(3000);
+                }
+            ],
+            (game) => new WorldStage(game)
+        );
+        this.stage.start();
+        this.stage.setInputEnabled(this.inputEnabled);
     }
 
     frame(dt: number): void {
-        this.inputSystem.update(dt);
-        for (const system of this.systems) {
-            system.update(dt);
+        if (this.disposed) return;
+        this.stage.frame(dt);
+    }
+
+    transition(next: GameStage): void {
+        if (this.disposed) {
+            next.stop();
+            return;
         }
-        this.renderContext.render(this.camera.camera, dt);
+        const previous = this.stage;
+        next.start(previous);
+        next.setInputEnabled(this.inputEnabled);
+        previous.stop();
+        this.stage = next;
     }
 
     setInputEnabled(enabled: boolean): void {
-        this.inputSystem.enabled = enabled;
+        this.inputEnabled = enabled;
+        this.stage.setInputEnabled(enabled);
     }
 
     dispose(): void {
-        this.inputSystem.dispose();
-        this.camera.dispose();
-        this.worldCursor.dispose();
-        for (const system of this.systems) {
-            system.dispose();
-        }
-        this.world.dispose();
+        if (this.disposed) return;
+        this.disposed = true;
+        this.stage.stop();
         this.assets.dispose();
         this.textSprites.dispose();
         this.renderContext.dispose();

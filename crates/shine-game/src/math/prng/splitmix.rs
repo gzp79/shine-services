@@ -10,6 +10,8 @@ pub struct SplitMix64 {
 }
 
 impl SplitMix64 {
+    const ZERO_SEQUENCE_SALT: u64 = 0xa0761d6478bd642f;
+
     pub fn new() -> Self {
         Self::from_seed(MASTER_SEED)
     }
@@ -22,7 +24,7 @@ impl SplitMix64 {
     }
 
     pub fn create_seed(&self, seq: u64) -> Self {
-        debug_assert_ne!(seq, 0);
+        let seq = if seq == 0 { Self::ZERO_SEQUENCE_SALT } else { seq };
         let seed = self.seed ^ seq;
         Self::from_seed(seed)
     }
@@ -51,5 +53,17 @@ impl SplitMix64 {
 impl Default for SplitMix64 {
     fn default() -> Self {
         Self::new()
+    }
+}
+
+#[cfg(test)]
+mod test {
+    use super::*;
+    use shine_test::test;
+
+    #[test]
+    fn zero_sequence_creates_a_seed() {
+        let mut seed = SplitMix64::new().create_seed(0);
+        let _ = seed.generate();
     }
 }

@@ -227,7 +227,8 @@ export class GameWorld {
         this.pendingChunkUpdate = requestIdleCallback((deadline) => {
             this.pendingChunkUpdate = null;
             while (this.loadQueue.length > 0 && deadline.timeRemaining() > 1) {
-                this.loadChunk(this.loadQueue.shift()!);
+                const chunkId = this.loadQueue.shift()!;
+                this.loadChunk(chunkId);
             }
             this.scheduleLoadQueue();
         });
