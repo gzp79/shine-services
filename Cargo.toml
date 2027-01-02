@@ -56,7 +56,7 @@ harsh = "0.2"
 primal-check = "0.3"
 
 glam = { version = "0.34", features = ["serde"] }
-itertools = "0.15"
+itertools = "0.16"
 
 ############################# PROC MACRO #############################
 proc-macro2 = "1.0"
@@ -71,7 +71,7 @@ async-trait = "0.1"
 tokio = { version = "1.50" }
 serial_test = "4.0"
 talc = "5.1"
-lock_api = "0.4"
+lock_api = "0.5"
 
 ############################# TRACING #############################
 tracing = "0.1"

@@ -29,6 +29,10 @@ pub struct QueryParams {
         (status = OK, description="Html page to validate cookie consistency. It removes all the invalid cookies and redirect user to the given page")
     )
 )]
+#[allow(
+    clippy::result_large_err,
+    reason = "Cookie validation returns a redirect or error page."
+)]
 pub async fn validate(
     State(state): State<AppState>,
     auth_session: AuthSession,

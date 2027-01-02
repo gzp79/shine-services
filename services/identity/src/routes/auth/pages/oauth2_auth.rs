@@ -34,6 +34,10 @@ pub struct QueryParams {
         (status = OK, description="Complete the OAuth2 login flow")
     )
 )]
+#[allow(
+    clippy::result_large_err,
+    reason = "OAuth2 completion returns a redirect or error page."
+)]
 pub async fn oauth2_auth(
     State(state): State<AppState>,
     Extension(client): Extension<Arc<OAuth2Client>>,

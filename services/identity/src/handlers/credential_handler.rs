@@ -60,6 +60,7 @@ where
     /// The session has to be cleared of its credentials and external login by the caller. On failure the error comes
     /// with the session as it is at that point, which is what the client has to be answered with.
     #[tracing::instrument(level = "debug", skip_all)]
+    #[allow(clippy::result_large_err, reason = "Credential failures carry the response session.")]
     pub async fn issue(
         &self,
         identity: Identity,

@@ -44,7 +44,6 @@ web-sys = { workspace = true, features = [
 	"WorkerGlobalScope",
 ] }
 wasm-bindgen = { workspace = true }
-wasm-bindgen-futures = { workspace = true }
 serde-wasm-bindgen = { workspace = true }
 
 [dev-dependencies]

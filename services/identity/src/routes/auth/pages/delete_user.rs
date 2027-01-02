@@ -40,6 +40,10 @@ pub struct DeleteUserParams {
         (status = OK, description="Html page to update clear client cookies and complete user deletion")
     )
 )]
+#[allow(
+    clippy::result_large_err,
+    reason = "Deletion success and validation errors return response pages."
+)]
 pub async fn delete_user(
     State(state): State<AppState>,
     auth_session: AuthSession,

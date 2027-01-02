@@ -70,7 +70,9 @@ pub fn test(attr: TokenStream, item: TokenStream) -> TokenStream {
         let flavor = attrs
             .flavor
             .unwrap_or_else(|| LitStr::new("multi_thread", input.sig.ident.span()));
-        test_decors.push(quote! { #[cfg_attr(not(target_arch = "wasm32"), ::tokio::test(flavor = #flavor))] });
+        test_decors.push(quote! {
+            #[cfg_attr(not(target_arch = "wasm32"), ::shine_test::tokio::test(flavor = #flavor, crate = "::shine_test::tokio"))]
+        });
         test_decors.push(quote! { #[cfg_attr(target_arch = "wasm32", ::wasm_bindgen_test::wasm_bindgen_test)] });
     } else {
         test_decors.push(quote! { #[cfg_attr(not(target_arch = "wasm32"), ::core::prelude::v1::test)] });

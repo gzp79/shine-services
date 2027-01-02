@@ -29,6 +29,10 @@ pub struct QueryParams {
         (status = OK, description="Register a new guest user")
     )
 )]
+#[allow(
+    clippy::result_large_err,
+    reason = "Guest registration returns a redirect or error page."
+)]
 pub async fn guest_login(
     State(state): State<AppState>,
     query: Result<ValidatedQuery<QueryParams>, ErrorResponse<InputError>>,

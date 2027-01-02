@@ -30,6 +30,10 @@ pub struct QueryParams {
         (status = OK, description="Html page to update clear client cookies and complete user logout")
     )
 )]
+#[allow(
+    clippy::result_large_err,
+    reason = "Logout returns a redirect or error page with session cookies."
+)]
 pub async fn logout(
     State(state): State<AppState>,
     auth_session: AuthSession,

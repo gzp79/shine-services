@@ -41,6 +41,10 @@ pub struct QueryParams {
         (status = OK, description="Login with a token")
     )
 )]
+#[allow(
+    clippy::result_large_err,
+    reason = "Token login returns a redirect or error page with session cookies."
+)]
 pub async fn token_login(
     State(state): State<AppState>,
     query: Result<ValidatedQuery<QueryParams>, ErrorResponse<InputError>>,

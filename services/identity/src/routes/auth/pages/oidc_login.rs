@@ -45,6 +45,10 @@ pub struct QueryParams {
         (status = OK, description="Start the OpenID Connect interactive login flow")
     )
 )]
+#[allow(
+    clippy::result_large_err,
+    reason = "OIDC login returns a provider redirect or error page."
+)]
 pub async fn oidc_login(
     State(state): State<AppState>,
     Extension(client): Extension<Arc<OIDCClient>>,
