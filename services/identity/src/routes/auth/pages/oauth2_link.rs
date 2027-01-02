@@ -38,6 +38,10 @@ pub struct QueryParams {
         (status = OK, description="Start the OAuth2 interactive login flow for linking an account")
     )
 )]
+#[allow(
+    clippy::result_large_err,
+    reason = "OAuth2 linking returns a provider redirect or error page."
+)]
 pub async fn oauth2_link(
     State(state): State<AppState>,
     Extension(client): Extension<Arc<OAuth2Client>>,

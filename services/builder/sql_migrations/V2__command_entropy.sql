@@ -1,0 +1,2 @@
+ALTER TABLE cl_commands ADD COLUMN entropy INTEGER NOT NULL DEFAULT 0;
+ALTER TYPE cl_command_input ADD ATTRIBUTE entropy INTEGER;

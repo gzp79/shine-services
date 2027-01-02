@@ -64,6 +64,7 @@ async fn a_command_whose_data_does_not_match_its_stored_hash_is_corrupt_on_load(
         forged.command_id,
         forged.user_id,
         forged.command_hash,
+        forged.entropy,
     );
     log.db.append(&id, &commands, 0).await.unwrap();
 

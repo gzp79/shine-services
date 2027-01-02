@@ -21,4 +21,4 @@ postcard-bindgen = { workspace = true }
 shine-game = { workspace = true }
 
 [dev-dependencies]
-uuid = { workspace = true }
+uuid = { workspace = true, default-features = true, features = ["v4"] }

@@ -31,6 +31,7 @@ struct CommandInput<'a> {
     data: &'a [u8],
     command_hash: i64,
     chain_hash: i64,
+    entropy: i32,
 }
 
 impl ToPgType for CommandInput<'_> {
@@ -47,6 +48,7 @@ impl<'a> From<&'a StoredCommand> for CommandInput<'a> {
             data: command.data.as_slice(),
             command_hash: command.command_hash as i64,
             chain_hash: command.chain_hash as i64,
+            entropy: command.entropy as i32,
         }
     }
 }
@@ -71,9 +73,10 @@ pg_query!( pub InsertCommands =>
                     OR stored.command_id <> input.command_id
                     OR stored.user_id <> input.user_id
                     OR stored.inbox_id <> input.inbox_id
+                    OR stored.entropy <> input.entropy
             ) AS matches
         ), inserted AS (
-            INSERT INTO cl_commands (kind, id, version, command_id, inbox_id, user_id, data, command_hash, chain_hash)
+            INSERT INTO cl_commands (kind, id, version, command_id, inbox_id, user_id, data, command_hash, chain_hash, entropy)
             SELECT $1, $2, input.* FROM input, validation
             WHERE validation.matches AND input.version > $4
             ON CONFLICT (kind, id, version) DO NOTHING

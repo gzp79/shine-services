@@ -164,7 +164,7 @@ export class InputControl extends Experiment {
             });
 
         this.strokeLine = new StrokeLineOverlay(DetectorConst.STROKE_MAX_POINTS, 0x00ff00);
-        this.renderContext.addOverlay(this.strokeLine);
+        this.extraLayers.push(this.strokeLine);
     }
 
     setInputEnabled(enabled: boolean): void {

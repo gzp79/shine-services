@@ -53,6 +53,10 @@ where
     /// Links an external provider account to an existing authenticated user.
     /// Expects user_session to be present in auth_session.
     #[tracing::instrument(level = "debug", skip_all)]
+    #[allow(
+        clippy::result_large_err,
+        reason = "External linking returns a redirect or error page."
+    )]
     pub async fn complete_external_link(
         &self,
         auth_session: AuthSession,
@@ -90,6 +94,10 @@ where
     /// Handles both registration (new user) and login (existing linked user).
     /// Creates access token if create_token is true, and establishes user session.
     #[tracing::instrument(level = "debug", skip_all)]
+    #[allow(
+        clippy::result_large_err,
+        reason = "External login returns a page with the issued credentials."
+    )]
     pub async fn complete_external_login(
         &self,
         auth_session: AuthSession,

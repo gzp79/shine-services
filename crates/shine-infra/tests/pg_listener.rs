@@ -1,4 +1,4 @@
-use rustls::crypto::ring;
+use rustls::crypto::aws_lc_rs;
 use shine_infra::{
     db::{
         postgres::{create_postgres_pool, PgConfig, PgError, PgListener},
@@ -17,8 +17,6 @@ use tokio_postgres_rustls::MakeRustlsConnect;
 
 #[test(serial = "pg-listener")]
 async fn test_pg_listener_pub_sub() {
-    let _ = ring::default_provider().install_default();
-
     let cns = get_postgres_cns();
     let pool = create_postgres_pool(TEST_STAGE, &cns).await.unwrap();
     let conn = pool.get().await.unwrap();
@@ -38,8 +36,6 @@ async fn test_pg_listener_pub_sub() {
 
 #[test(serial = "pg-listener")]
 async fn test_pg_listener_shared_connection_multi_channel() {
-    let _ = ring::default_provider().install_default();
-
     let cns = get_postgres_cns();
     let pool = create_postgres_pool(TEST_STAGE, &cns).await.unwrap();
     let conn = pool.get().await.unwrap();
@@ -129,8 +125,6 @@ async fn test_pg_listener_shared_connection_multi_channel() {
 
 #[test(serial = "pg-listener")]
 async fn test_pg_listener_reconnect_signal() {
-    let _ = ring::default_provider().install_default();
-
     let cns = get_postgres_cns();
     let pool = create_postgres_pool(TEST_STAGE, &cns).await.unwrap();
     let conn = pool.get().await.unwrap();
@@ -197,8 +191,6 @@ async fn test_pg_listener_reconnect_signal() {
 // process lifetime).
 #[test(serial = "pg-listener")]
 async fn test_pg_listener_closes_connection_on_drop() {
-    let _ = ring::default_provider().install_default();
-
     let cns = get_postgres_cns();
     // A separate, independent pool used only to observe pg_stat_activity. It must outlive
     // the pool under test.
@@ -257,8 +249,6 @@ async fn test_pg_listener_closes_connection_on_drop() {
 // deliver it twice).
 #[test(serial = "pg-listener")]
 async fn test_pg_listener_no_duplicate_dispatch_after_reconnect() {
-    let _ = ring::default_provider().install_default();
-
     let cns = get_postgres_cns();
     let pool = create_postgres_pool(TEST_STAGE, &cns).await.unwrap();
     let conn = pool.get().await.unwrap();
@@ -344,8 +334,6 @@ async fn test_pg_listener_no_duplicate_dispatch_after_reconnect() {
 // added one. The bug left previously-registered channels silently unsubscribed.
 #[test(serial = "pg-listener")]
 async fn test_pg_listener_relisten_all_channels_on_listen_reconnect() {
-    let _ = ring::default_provider().install_default();
-
     let cns = get_postgres_cns();
     let pool = create_postgres_pool(TEST_STAGE, &cns).await.unwrap();
     let conn = pool.get().await.unwrap();
@@ -464,8 +452,6 @@ async fn test_pg_listener_relisten_all_channels_on_listen_reconnect() {
 // the quote-escaped SQL form, otherwise the handler never matches.
 #[test(serial = "pg-listener")]
 async fn test_pg_listener_channel_name_with_quote() {
-    let _ = ring::default_provider().install_default();
-
     let cns = get_postgres_cns();
     let pool = create_postgres_pool(TEST_STAGE, &cns).await.unwrap();
     let conn = pool.get().await.unwrap();
@@ -493,8 +479,6 @@ async fn test_pg_listener_channel_name_with_quote() {
 // second connection, no lost subscriptions).
 #[test(serial = "pg-listener")]
 async fn test_pg_listener_parallel_connect() {
-    let _ = ring::default_provider().install_default();
-
     let cns = get_postgres_cns();
     let pool = create_postgres_pool(TEST_STAGE, &cns).await.unwrap();
 
@@ -557,10 +541,10 @@ async fn test_pg_listener_parallel_connect() {
 // streaming thread would never self-heal. The guard returns before any I/O, so no server is needed.
 #[test(serial = "pg-listener")]
 async fn test_pg_listener_listen_after_close_is_rejected() {
-    let _ = ring::default_provider().install_default();
-
     let config = PgConfig::from_str("postgres://user:pass@127.0.0.1:5432/db").unwrap();
-    let tls_config = rustls::ClientConfig::builder()
+    let tls_config = rustls::ClientConfig::builder_with_provider(Arc::new(aws_lc_rs::default_provider()))
+        .with_safe_default_protocol_versions()
+        .unwrap()
         .with_root_certificates(rustls::RootCertStore::empty())
         .with_no_client_auth();
     let listener = PgListener::new(
@@ -584,10 +568,10 @@ async fn test_pg_listener_listen_after_close_is_rejected() {
 // (TEST-NET-1, RFC 5737) so the connect never completes; no server needed.
 #[test(serial = "pg-listener")]
 async fn test_pg_listener_listen_times_out_when_unreachable() {
-    let _ = ring::default_provider().install_default();
-
     let config = PgConfig::from_str("postgres://user:pass@192.0.2.1:5432/db").unwrap();
-    let tls_config = rustls::ClientConfig::builder()
+    let tls_config = rustls::ClientConfig::builder_with_provider(Arc::new(aws_lc_rs::default_provider()))
+        .with_safe_default_protocol_versions()
+        .unwrap()
         .with_root_certificates(rustls::RootCertStore::empty())
         .with_no_client_auth();
     let connect_timeout = Duration::from_millis(500);
@@ -627,8 +611,6 @@ async fn test_pg_listener_listen_times_out_when_unreachable() {
 // handler. Needs a server: the first listen() opens the shared connection.
 #[test(serial = "pg-listener")]
 async fn test_pg_listener_duplicate_listen_is_rejected() {
-    let _ = ring::default_provider().install_default();
-
     let cns = get_postgres_cns();
     let pool = create_postgres_pool(TEST_STAGE, &cns).await.unwrap();
     let conn = pool.get().await.unwrap();
@@ -645,8 +627,6 @@ async fn test_pg_listener_duplicate_listen_is_rejected() {
 // the first channel, the connection comes back after a kill, and the channels follow unlisten.
 #[test(serial = "pg-listener")]
 async fn test_pg_listener_status() {
-    let _ = ring::default_provider().install_default();
-
     let cns = get_postgres_cns();
     let pool = create_postgres_pool(TEST_STAGE, &cns).await.unwrap();
     let conn = pool.get().await.unwrap();

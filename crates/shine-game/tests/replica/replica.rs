@@ -44,7 +44,14 @@ fn a_gap_is_rejected_before_reaching_the_state() {
     let mut replica = Replica::<ChatState>::new();
     // A version that does not follow from a fresh replica; the chain hash does not matter here, the
     // gap check rejects it before any chain check is even reached.
-    let late = CommandEnvelope::new(2, command_id(2), user(1), 0, ChatCommand::Add { text: "late".into() });
+    let late = CommandEnvelope::new(
+        2,
+        command_id(2),
+        user(1),
+        0,
+        ChatCommand::Add { text: "late".into() },
+        0,
+    );
     assert_eq!(replica.apply_next(&late), Err(ApplyError::Gap { expected: 1, got: 2 }));
     assert_eq!(replica.version(), 0, "a gap must not reach the state");
 }
@@ -65,9 +72,9 @@ fn a_repeat_is_skipped_before_reaching_the_state() {
 #[test]
 fn the_same_content_from_another_author_or_command_id_has_another_chain_hash() {
     let command = || ChatCommand::Add { text: "gg".into() };
-    let original = CommandEnvelope::new(1, command_id(1), user(1), 0, command());
-    let other_author = CommandEnvelope::new(1, command_id(1), user(2), 0, command());
-    let other_command_id = CommandEnvelope::new(1, command_id(2), user(1), 0, command());
+    let original = CommandEnvelope::new(1, command_id(1), user(1), 0, command(), 0);
+    let other_author = CommandEnvelope::new(1, command_id(1), user(2), 0, command(), 0);
+    let other_command_id = CommandEnvelope::new(1, command_id(2), user(1), 0, command(), 0);
 
     assert_eq!(
         original.command_hash, other_author.command_hash,
@@ -80,8 +87,8 @@ fn the_same_content_from_another_author_or_command_id_has_another_chain_hash() {
 #[test]
 fn a_command_of_another_author_with_the_chain_hash_of_the_original_is_rejected_as_diverged() {
     let command = || ChatCommand::Add { text: "gg".into() };
-    let original = CommandEnvelope::new(1, command_id(1), user(1), 0, command());
-    let mut forged = CommandEnvelope::new(1, command_id(2), user(2), 0, command());
+    let original = CommandEnvelope::new(1, command_id(1), user(1), 0, command(), 0);
+    let mut forged = CommandEnvelope::new(1, command_id(2), user(2), 0, command(), 0);
     forged.header.chain_hash = original.header.chain_hash;
 
     let mut replica = Replica::<ChatState>::new();
@@ -101,4 +108,27 @@ fn a_command_with_the_wrong_chain_hash_is_rejected_as_diverged() {
     tampered.header.chain_hash ^= 1;
     assert_eq!(replica.apply_next(&tampered), Err(ApplyError::Diverged));
     assert_eq!(replica.version(), 1, "a diverged command must not reach the state");
+}
+
+#[test]
+fn entropy_changes_the_chain_and_tampering_is_rejected() {
+    let command = ChatCommand::Add { text: "seed".into() };
+
+    let mut legacy_log = ChatCommandLog::default();
+    let legacy = legacy_log.push(user(1), command.clone(), 0);
+    let mut seeded_log = ChatCommandLog::default();
+    let seeded = seeded_log.push(user(1), command, u32::MAX).clone();
+
+    assert_eq!(seeded.header.entropy, u32::MAX);
+    assert_eq!(seeded.command_hash, legacy.command_hash);
+    assert_ne!(seeded.header.chain_hash, legacy.header.chain_hash);
+    let mut replica = Replica::<ChatState>::new();
+    replica.apply_next(&seeded).unwrap();
+    assert_eq!(replica.state().messages.len(), 1);
+
+    let mut tampered = seeded;
+    tampered.header.entropy ^= 1;
+    let mut fresh = Replica::<ChatState>::new();
+    assert_eq!(fresh.apply_next(&tampered), Err(ApplyError::Diverged));
+    assert_eq!(fresh.version(), 0);
 }

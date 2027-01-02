@@ -1,4 +1,3 @@
-use rustls::crypto::ring;
 use shine_infra::{
     db::{postgres::create_postgres_pool, redis::create_redis_pool},
     web::TEST_STAGE,
@@ -22,8 +21,6 @@ fn assert_walked_around(results: &[bool]) {
 
 #[test(serial = "pool-check")]
 async fn test_pg_pool_check_recovers_from_cut_connections() {
-    let _ = ring::default_provider().install_default();
-
     let cns = get_postgres_cns();
     let pool = create_postgres_pool(TEST_STAGE, &cns).await.unwrap();
     let observer = create_postgres_pool(TEST_STAGE, &cns).await.unwrap();

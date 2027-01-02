@@ -14,8 +14,9 @@ use crate::{
     },
 };
 use opentelemetry::KeyValue;
+use ring::rand::SystemRandom;
 use shine_game::replica::{decode_command, fold_chain_hash, Checkpoint, Command, ReplayState, StreamId};
-use shine_infra::{sync::ExponentialBackoff, telemetry::label};
+use shine_infra::{crypto::random, sync::ExponentialBackoff, telemetry::label};
 use std::{collections::HashMap, marker::PhantomData, sync::Arc, time::Instant};
 use uuid::Uuid;
 
@@ -230,12 +231,22 @@ where
             };
             taken += 1;
             let command_hash = command.content_hash();
+            let entropy = random::u32(&SystemRandom::new())
+                .map_err(|err| CommandStreamError::internal(std::io::Error::other(err.to_string())))?;
             version += 1;
-            chain_hash = fold_chain_hash(chain_hash, version, entry.command_id, entry.user_id, command_hash);
+            chain_hash = fold_chain_hash(
+                chain_hash,
+                version,
+                entry.command_id,
+                entry.user_id,
+                command_hash,
+                entropy,
+            );
             self.optimistic.push(StoredCommand {
                 version,
                 command_id: entry.command_id,
                 user_id: entry.user_id,
+                entropy,
                 data: entry.data,
                 command_hash,
                 chain_hash,
@@ -353,6 +364,7 @@ where
                 command.command_id,
                 command.user_id,
                 command.command_hash,
+                command.entropy,
             );
             moved |= command.version != version;
             command.version = version;

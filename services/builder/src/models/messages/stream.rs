@@ -11,6 +11,7 @@ pub struct StreamCommand {
     pub version: i64,
     pub command_id: Uuid,
     pub user_id: Uuid,
+    pub entropy: u32,
     /// The postcard encoding of the command, as it is stored.
     pub command: Vec<u8>,
 }
@@ -21,6 +22,7 @@ impl From<&StoredCommand> for StreamCommand {
             version: command.version,
             command_id: command.command_id,
             user_id: command.user_id,
+            entropy: command.entropy,
             command: command.data.clone(),
         }
     }

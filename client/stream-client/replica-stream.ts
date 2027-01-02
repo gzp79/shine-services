@@ -11,6 +11,7 @@ export type CommandHeader = {
     readonly version: number;
     readonly commandId: string;
     readonly userId: string;
+    readonly entropy: number;
 };
 
 // A state rebuilt by replaying an ordered command log: the TypeScript side of a Rust `ReplayState`. The
@@ -54,7 +55,7 @@ export type SubmitResult =
 
 export type PendingCommand<Command> = { readonly commandId: string; readonly command: Command };
 
-type WireCommand = { version: number; commandId: string; userId: string; command: string };
+type WireCommand = { version: number; commandId: string; userId: string; entropy: number; command: string };
 type WireSnapshot = { version: number; stateHash: string; data: string };
 
 // The state of a stream as one client sees it: the state of the server's log that was confirmed, plus the
@@ -99,7 +100,12 @@ export class ReplicaStream<State, Command> implements StreamReplica {
         if (this.cachedView?.revision === this.currentRevision) return this.cachedView.state;
         let state = this.confirmedState;
         this.pendingCommands.forEach(({ commandId, command }, offset) => {
-            const header = { version: this.confirmedVersion + 1 + offset, commandId, userId: this.options.userId };
+            const header = {
+                version: this.confirmedVersion + 1 + offset,
+                commandId,
+                userId: this.options.userId,
+                entropy: 0
+            };
             state = this.spec.apply(state, header, command);
         });
         this.cachedView = { revision: this.currentRevision, state };
@@ -283,7 +289,12 @@ export class ReplicaStream<State, Command> implements StreamReplica {
         if (changed) this.changed();
         for (const { wire, command, accepted } of appliedCommands) {
             if (!accepted) continue;
-            const header = { version: wire.version, commandId: wire.commandId, userId: wire.userId };
+            const header = {
+                version: wire.version,
+                commandId: wire.commandId,
+                userId: wire.userId,
+                entropy: wire.entropy
+            };
             for (const listener of [...this.commandListeners]) listener(header, command);
         }
     }
@@ -339,7 +350,7 @@ export class ReplicaStream<State, Command> implements StreamReplica {
         }
         const next = this.spec.apply(
             state,
-            { version: wire.version, commandId: wire.commandId, userId: wire.userId },
+            { version: wire.version, commandId: wire.commandId, userId: wire.userId, entropy: wire.entropy },
             command
         );
         hashes.push([wire.version, this.hashOf(next)]);
@@ -372,7 +383,16 @@ function wireCommands(value: unknown): WireCommand[] | null {
         ) {
             return null;
         }
-        commands.push({ version: item.version, commandId: item.commandId, userId: item.userId, command: item.command });
+        const entropy = item.entropy === undefined ? 0 : item.entropy;
+        if (typeof entropy !== 'number' || !Number.isInteger(entropy) || entropy < 0 || entropy > 0xffff_ffff)
+            return null;
+        commands.push({
+            version: item.version,
+            commandId: item.commandId,
+            userId: item.userId,
+            entropy,
+            command: item.command
+        });
     }
     return commands;
 }

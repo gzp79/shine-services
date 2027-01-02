@@ -40,7 +40,7 @@ clap = { version = "4.5", features = ["derive"] }
 time = "0.3"
 chrono = { version = "0.4", features = ["serde"] }
 iso8601-duration = "0.2"
-uuid = { version = "1.22", features = ["v4", "serde"] }
+uuid = { version = "1.22", default-features = false, features = ["serde"] }
 url = { version = "2.5", features = ["serde"] }
 base64 = "0.23"
 hex = "0.4"
@@ -56,7 +56,7 @@ harsh = "0.2"
 primal-check = "0.3"
 
 glam = { version = "0.34", features = ["serde"] }
-itertools = "0.15"
+itertools = "0.16"
 
 ############################# PROC MACRO #############################
 proc-macro2 = "1.0"
@@ -71,13 +71,12 @@ async-trait = "0.1"
 tokio = { version = "1.50" }
 serial_test = "4.0"
 talc = "5.1"
-lock_api = "0.4"
+lock_api = "0.5"
 
 ############################# TRACING #############################
 tracing = "0.1"
 tracing-log = "0.2"
 tracing-opentelemetry = "0.34"
-tracing-opentelemetry-instrumentation-sdk = "0.42"
 tracing-subscriber = { version = "0.3", default-features = false }
 opentelemetry = "0.33"
 opentelemetry-appender-tracing = "0.33"
@@ -131,7 +130,6 @@ js-sys = "0.3"
 web-sys = "0.3"
 # fixed version to be consistent with the installed wasm-bindgen-cli version
 wasm-bindgen = "=0.2.129"
-wasm-bindgen-futures = "0.4"
 wasm-bindgen-test = "0.3"
 serde-wasm-bindgen = "0.6"
 

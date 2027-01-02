@@ -441,6 +441,7 @@ async fn hashes_above_i64_max_survive_the_signed_column() {
         user_id: Uuid::new_v4(),
         data: vec![0],
         command_hash: u64::MAX,
+        entropy: u32::MAX,
         chain_hash: u64::MAX - 1,
         inbox_id: InboxId::new(1, 4),
     };

@@ -113,11 +113,17 @@ pub trait PageErrors {
 /// Turns the error of a `Result` into an error page, to be used with `?`.
 pub trait PageResultExt<T> {
     /// The error page of the request.
-    #[allow(clippy::result_large_err)]
+    #[allow(
+        clippy::result_large_err,
+        reason = "Request errors become response pages for propagation."
+    )]
     fn or_page(self, req: &impl PageErrors, error_url: Option<&Url>) -> Result<T, AuthPage>;
 
     /// The error page of a handler: the session is cloned for the page and stays usable on the success path.
-    #[allow(clippy::result_large_err)]
+    #[allow(
+        clippy::result_large_err,
+        reason = "Handler errors carry the session in a response page."
+    )]
     fn or_page_with(
         self,
         page_renderer: &AuthPageRenderer,
@@ -130,10 +136,18 @@ impl<T, E> PageResultExt<T> for Result<T, E>
 where
     E: Into<AuthError>,
 {
+    #[allow(
+        clippy::result_large_err,
+        reason = "Request errors become response pages for propagation."
+    )]
     fn or_page(self, req: &impl PageErrors, error_url: Option<&Url>) -> Result<T, AuthPage> {
         self.map_err(|err| req.error_page(err, error_url))
     }
 
+    #[allow(
+        clippy::result_large_err,
+        reason = "Handler errors carry the session in a response page."
+    )]
     fn or_page_with(
         self,
         page_renderer: &AuthPageRenderer,
@@ -147,11 +161,18 @@ where
 /// Turns the failure of an authentication or credential flow into an error page, to be used with `?`. The page
 /// carries the session the failure comes with, it is the state the client has to be answered with.
 pub trait FailureResultExt<T> {
-    #[allow(clippy::result_large_err)]
+    #[allow(
+        clippy::result_large_err,
+        reason = "Authentication failures become pages with their session."
+    )]
     fn or_failure_page(self, page_renderer: &AuthPageRenderer, error_url: Option<&Url>) -> Result<T, AuthPage>;
 }
 
 impl<T> FailureResultExt<T> for Result<T, AuthenticationFailure> {
+    #[allow(
+        clippy::result_large_err,
+        reason = "Authentication failures become pages with their session."
+    )]
     fn or_failure_page(self, page_renderer: &AuthPageRenderer, error_url: Option<&Url>) -> Result<T, AuthPage> {
         self.map_err(|failure| page_renderer.error(failure.auth_session, failure.error, error_url))
     }

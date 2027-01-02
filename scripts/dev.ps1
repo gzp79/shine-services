@@ -24,13 +24,18 @@
                              container (shell by default, or the given command, e.g. 'fly fly status').
                              Port 16379 is published to localhost (for 'fly proxy'); 'fly-help' lists the common
                              commands. FLY_API_TOKEN / FLY_ACCESS_TOKEN are passed through when set.
-      env <rust|api>         check that the environment is ready for the tests and set their variables. Variables
+      prepare-wasm          download ChromeDriver matching installed Chrome (Windows). Install Chrome separately.
+      env <rust|api|wasm>    check that the environment is ready for the tests and set their variables. Variables
                              only stay when the script is dot-sourced, in the same call as the test command:
                                pwsh -NoProfile -Command ". scripts/dev.ps1 env rust; cargo test -p shine-builder"
                                pwsh -NoProfile -Command ". scripts/dev.ps1 env api; pnpm --dir tests test:local"
+                               . .\scripts\dev.ps1 env wasm
+                               cargo test --config .cargo\wasm-test-config.toml --target wasm32-unknown-unknown -p shine-game
                              rust: infra up. Sets SHINE_TEST_* and RUST_TEST_THREADS=1.
                              api:  rust checks + identity and builder running in stage 'test', no mocks running.
                                    Sets CI=false (standalone layout, readable reporter).
+                             wasm: Rust wasm target, matching wasm-bindgen CLI and ChromeDriver. No service/infra needed.
+                                   Sets CHROMEDRIVER and RUST_BACKTRACE; does not download or run tests.
 
     Problems are printed with the command that fixes them; nothing running is ever killed automatically
     (only 'stop' stops services, on request).
@@ -251,7 +256,31 @@ function Invoke-Fly([string[]]$FlyArgs) {
 }
 
 function Invoke-Env([string]$Target) {
-    if ($Target -notin 'rust', 'api') { Fail 'Usage: dev.ps1 env <rust|api>' }
+    if ($Target -notin 'rust', 'api', 'wasm') { Fail 'Usage: dev.ps1 env <rust|api|wasm>' }
+    if ($Target -eq 'wasm') {
+        foreach ($tool in @('rustup', 'wasm-bindgen', 'wasm-bindgen-test-runner')) {
+            if (-not (Get-Command $tool -ErrorAction SilentlyContinue)) {
+                Fail "Missing $tool. Install Rust via rustup, then install the matching CLI: cargo install wasm-bindgen-cli --version <workspace wasm-bindgen version> --locked"
+            }
+        }
+        $targets = & rustup target list --installed
+        if ($LASTEXITCODE -ne 0) { Fail 'Could not list Rust targets with rustup.' }
+        if ('wasm32-unknown-unknown' -notin $targets) { Fail 'Missing wasm target. Run: rustup target add wasm32-unknown-unknown' }
+        $manifest = Get-Content -LiteralPath (Join-Path $repoRoot 'Cargo.toml') -Raw
+        if ($manifest -notmatch '(?m)^wasm-bindgen\s*=\s*"=([^"]+)"') { Fail 'Cannot find the pinned wasm-bindgen version in Cargo.toml.' }
+        $version = $Matches[1]
+        foreach ($tool in @('wasm-bindgen', 'wasm-bindgen-test-runner')) {
+            $installed = & $tool --version
+            if ($LASTEXITCODE -ne 0 -or "$installed" -ne "$tool $version") {
+                Fail "$tool must match workspace version $version. Run: cargo install wasm-bindgen-cli --version $version --locked --force"
+            }
+        }
+        $env:CHROMEDRIVER = & (Join-Path $PSScriptRoot 'prepare_browser_drivers.ps1') -Check
+        $env:RUST_BACKTRACE = 'full'
+        Write-Host "Environment ready for 'wasm' tests (ChromeDriver: $env:CHROMEDRIVER)."
+        if (-not $dotSourced) { Write-Warning 'Not dot-sourced: use ". .\scripts\dev.ps1 env wasm" in the same shell as cargo test.' }
+        return
+    }
     $problems = @(if ($Target -eq 'api') { Get-ApiTestProblems } else { Get-RustTestProblems })
     if ($problems.Count -gt 0) { Fail (@("Environment not ready for '$Target' tests:") + ($problems | ForEach-Object { "  - $_" })) }
 
@@ -313,6 +342,7 @@ switch ($command) {
         }
     }
     'start' { Invoke-Start $commandArgs }
+    'prepare-wasm' { & (Join-Path $PSScriptRoot 'prepare_browser_drivers.ps1') }
     'fly' { Invoke-Fly $commandArgs }
     'env' { Invoke-Env ($commandArgs | Select-Object -First 1) }
     default {

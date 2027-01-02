@@ -50,6 +50,10 @@ where
     /// `CredentialHandler`. The auth_session must already have its prior state
     /// cleared by the caller.
     #[tracing::instrument(level = "debug", skip_all)]
+    #[allow(
+        clippy::result_large_err,
+        reason = "Guest registration returns a page with the issued credentials."
+    )]
     pub async fn register_guest(
         &self,
         auth_session: AuthSession,

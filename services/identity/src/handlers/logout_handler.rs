@@ -41,6 +41,10 @@ where
     }
 
     #[tracing::instrument(level = "debug", skip_all)]
+    #[allow(
+        clippy::result_large_err,
+        reason = "Logout returns a page with the resulting session cookies."
+    )]
     pub async fn logout(
         &self,
         auth_session: AuthSession,

@@ -10,6 +10,9 @@ pub struct CommandHeader {
     pub version: i64,
     pub command_id: Uuid,
     pub user_id: Uuid,
+    /// Server-assigned random seed, available to replay.
+    #[serde(default)]
+    pub entropy: u32,
     /// The chain hash of all the commands up to and including this one.
     pub chain_hash: u64,
 }
@@ -26,14 +29,22 @@ pub struct CommandEnvelope<C> {
 impl<C: Command> CommandEnvelope<C> {
     /// Builds an envelope for `command` at `version`, folding its content hash onto `chain_hash_before`
     /// (the chain hash through the previous command) to fill in `CommandHeader::chain_hash`.
-    pub fn new(version: i64, command_id: Uuid, user_id: Uuid, chain_hash_before: u64, command: C) -> Self {
+    pub fn new(
+        version: i64,
+        command_id: Uuid,
+        user_id: Uuid,
+        chain_hash_before: u64,
+        command: C,
+        entropy: u32,
+    ) -> Self {
         let command_hash = command.content_hash();
-        let chain_hash = fold_chain_hash(chain_hash_before, version, command_id, user_id, command_hash);
+        let chain_hash = fold_chain_hash(chain_hash_before, version, command_id, user_id, command_hash, entropy);
         Self {
             header: CommandHeader {
                 version,
                 command_id,
                 user_id,
+                entropy,
                 chain_hash,
             },
             command,
@@ -142,6 +153,7 @@ impl<S: ReplayState> Replica<S> {
             header.command_id,
             header.user_id,
             envelope.command_hash,
+            header.entropy,
         );
         if header.chain_hash != expected_chain_hash {
             return Err(ApplyError::Diverged);

@@ -58,7 +58,7 @@ class Server {
 
     append(commandId: string, userId: string, command: string): void {
         const version = this.entries.length + 1;
-        this.state = spec.apply(this.state, { version, commandId, userId }, command);
+        this.state = spec.apply(this.state, { version, commandId, userId, entropy: 0 }, command);
         this.entries.push({ version, commandId, userId, command: b64(spec.encodeCommand(command)) });
     }
 
@@ -86,7 +86,7 @@ class Server {
                 (lines, entry) =>
                     spec.apply(
                         lines,
-                        entry,
+                        { ...entry, entropy: 0 },
                         spec.decodeCommand(Uint8Array.from(atob(entry.command), (c) => c.charCodeAt(0)))
                     ),
                 spec.initial()

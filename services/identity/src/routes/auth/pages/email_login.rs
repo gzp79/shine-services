@@ -49,6 +49,7 @@ pub struct QueryParams {
         (status = OK, description="Start an email login flow")
     )
 )]
+#[allow(clippy::result_large_err, reason = "Email login returns a pending or error page.")]
 pub async fn email_login(
     State(state): State<AppState>,
     query: Result<ValidatedQuery<QueryParams>, ErrorResponse<InputError>>,

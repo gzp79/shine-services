@@ -34,6 +34,10 @@ pub struct QueryParams {
         (status = OK, description="Complete the OenID Connect login flow")
     )
 )]
+#[allow(
+    clippy::result_large_err,
+    reason = "OIDC completion returns a redirect or error page."
+)]
 pub async fn oidc_auth(
     State(state): State<AppState>,
     Extension(client): Extension<Arc<OIDCClient>>,

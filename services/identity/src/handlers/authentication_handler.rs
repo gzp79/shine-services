@@ -53,6 +53,10 @@ where
     /// Validates that the email in the token matches the user's email and the captcha,
     /// then updates the user's email verification status.
     #[tracing::instrument(level = "debug", skip_all)]
+    #[allow(
+        clippy::result_large_err,
+        reason = "Email verification outcomes carry the response session inline."
+    )]
     pub async fn authenticate_with_email_token(
         &self,
         remember_me: bool,
@@ -125,6 +129,10 @@ where
     /// Query tokens are single-use and are consumed immediately.
     /// Handles both SingleAccess and EmailAccess token types.
     #[tracing::instrument(level = "debug", skip_all)]
+    #[allow(
+        clippy::result_large_err,
+        reason = "Query token failures carry the session after token revocation."
+    )]
     pub async fn authenticate_with_query_token(
         &self,
         token: &str,
@@ -213,6 +221,10 @@ where
     /// Header tokens are multi-use Persistent tokens.
     /// Single-access tokens in headers are rejected.
     #[tracing::instrument(level = "debug", skip_all)]
+    #[allow(
+        clippy::result_large_err,
+        reason = "Header token outcomes carry the response session inline."
+    )]
     pub async fn authenticate_with_header_token(
         &self,
         auth_header: TypedHeader<Authorization<Bearer>>,
@@ -318,6 +330,10 @@ where
     /// Cookie tokens are Access tokens that get rotated for security.
     /// Implements token rotation to prevent replay attacks.
     #[tracing::instrument(level = "debug", skip_all)]
+    #[allow(
+        clippy::result_large_err,
+        reason = "Cookie token outcomes carry the session after token rotation."
+    )]
     pub async fn authenticate_with_cookie_token(
         &self,
         fingerprint: &ClientFingerprint,
@@ -442,6 +458,10 @@ where
     /// Used when the user has a valid session but no access token.
     /// This is the session refresh flow.
     #[tracing::instrument(level = "debug", skip_all)]
+    #[allow(
+        clippy::result_large_err,
+        reason = "Refresh outcomes carry the response session inline."
+    )]
     pub async fn authenticate_with_refresh_session(
         &self,
         remember_me: bool,
@@ -490,6 +510,10 @@ where
     /// 3. Cookie token (access token with rotation)
     /// 4. Session refresh (existing session, no token)
     #[tracing::instrument(level = "debug", skip_all)]
+    #[allow(
+        clippy::result_large_err,
+        reason = "Dispatch preserves the outcomes of each authentication flow."
+    )]
     pub async fn authenticate_user(
         &self,
         token: Option<&str>,

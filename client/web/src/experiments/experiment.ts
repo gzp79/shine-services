@@ -4,6 +4,7 @@ import { WebGPURenderer } from 'three/webgpu';
 import { AssetStore } from '../engine/assets/asset-store';
 import { DebugPanel } from '../engine/compositor/debug-panel';
 import { RenderContext } from '../engine/compositor/render-context';
+import type { RenderLayer } from '../engine/compositor/render-layer';
 import { disposeObject3D } from '../engine/resources/ownership';
 import type { Scene, SceneContext } from '../engine/scene';
 
@@ -15,14 +16,12 @@ export type ExperimentOption = {
 export abstract class Experiment implements Scene {
     readonly options: ExperimentOption;
     readonly renderContext: RenderContext;
+    readonly scene: THREE.Scene;
     readonly camera: THREE.PerspectiveCamera;
     readonly controls?: OrbitControls;
     private _debugPanel?: DebugPanel;
     protected readonly assets: AssetStore;
-
-    get scene(): THREE.Scene {
-        return this.renderContext.scene;
-    }
+    protected readonly extraLayers: RenderLayer[] = [];
 
     get renderer(): WebGPURenderer {
         return this.renderContext.renderer;
@@ -45,9 +44,10 @@ export abstract class Experiment implements Scene {
 
         this.options = options;
         this.assets = new AssetStore(catalogBuilder);
-        this.renderContext = new RenderContext(container, renderer, { setupScene: false, showMetrics: true });
+        this.renderContext = new RenderContext(container, renderer, { showMetrics: true });
 
-        const scene = this.renderContext.scene;
+        const scene = new THREE.Scene();
+        this.scene = scene;
         scene.background = new THREE.Color(0x1a1a2e);
         const ambient = new THREE.AmbientLight(0xffffff, 0.6);
         scene.add(ambient);
@@ -87,7 +87,7 @@ export abstract class Experiment implements Scene {
     frame(dt: number): void {
         this.onUpdate(dt);
         this.controls?.update();
-        this.renderContext.render(this.camera, dt);
+        this.renderContext.render([{ scene: this.scene, camera: this.camera }, ...this.extraLayers], dt);
     }
 
     dispose(): void {
@@ -95,8 +95,8 @@ export abstract class Experiment implements Scene {
         this.debugPanel?.dispose();
         this.controls?.dispose();
         this.renderContext.dispose();
-        disposeObject3D(this.renderContext.scene);
-        this.renderContext.scene.clear();
+        disposeObject3D(this.scene);
+        this.scene.clear();
         this.assets.dispose();
     }
 }
