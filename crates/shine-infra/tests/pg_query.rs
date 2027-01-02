@@ -44,8 +44,6 @@ pg_query!( TestQuery3 =>
 
 #[test]
 async fn test_pg_query_struct() {
-    let _ = rustls::crypto::ring::default_provider().install_default();
-
     let cns = get_postgres_cns();
     let pool = create_postgres_pool(TEST_STAGE, &cns).await.unwrap();
 

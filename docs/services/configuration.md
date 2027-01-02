@@ -13,6 +13,8 @@ How `identity` and `builder` are configured in each environment: which config fi
 
 *Local test* is *CI test* without the container: the same `test` config with the port and TLS overridden by environment variables. It is what agents and Playwright use by default. *Local* adds developer-friendly telemetry on top of the mock setup and is meant for humans with the trace dashboard running.
 
+The shared HTTPS server and PostgreSQL pools select Rustls's AWS-LC provider explicitly; service startup and tests do not install a process-wide provider. HTTPS keeps HTTP/2 and HTTP/1.1 ALPN enabled. Redis TLS uses Rustls's default provider internally, which Rustls selects and installs automatically when exactly one backend is enabled. Keep AWS-LC as the only Rustls backend; enabling `ring` alongside it would require an explicit provider choice for Redis. Reqwest falls back to AWS-LC when no global provider is installed.
+
 ### Fly custom-domain certificates
 
 Fly needs a certificate for every custom hostname routed to the app. Add one for each subdomain (for example, `cloud.scytta.com` and `ws.scytta.com`):

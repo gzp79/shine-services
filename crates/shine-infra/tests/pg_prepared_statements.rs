@@ -6,8 +6,6 @@ pg_prepared_statement!(TestQuery => "select 1", []);
 
 #[test]
 async fn test_stored_statements() {
-    let _ = rustls::crypto::ring::default_provider().install_default();
-
     let cns = get_postgres_cns();
     let pool = create_postgres_pool(TEST_STAGE, &cns).await.unwrap();
     let c1 = pool.get().await.unwrap();

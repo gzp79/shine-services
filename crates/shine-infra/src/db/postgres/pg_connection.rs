@@ -469,10 +469,11 @@ pub async fn create_postgres_pool(stage: &str, cns: &str) -> Result<PgConnection
     let max_size = max_size as u32;
 
     let certs = get_root_cert_store().map_err(PgConnectionError::CertError)?;
-    let tls_config = rustls::ClientConfig::builder_with_provider(Arc::new(rustls::crypto::ring::default_provider()))
-        .with_safe_default_protocol_versions()?
-        .with_root_certificates(certs)
-        .with_no_client_auth();
+    let tls_config =
+        rustls::ClientConfig::builder_with_provider(Arc::new(rustls::crypto::aws_lc_rs::default_provider()))
+            .with_safe_default_protocol_versions()?
+            .with_root_certificates(certs)
+            .with_no_client_auth();
 
     let tls = MakeRustlsConnect::new(tls_config);
 

@@ -40,8 +40,6 @@ pg_query!( SelectPairs =>
 
 #[test]
 async fn an_array_of_a_composite_type_binds_and_unnests() {
-    let _ = rustls::crypto::ring::default_provider().install_default();
-
     let cns = get_postgres_cns();
     let pool = create_postgres_pool(TEST_STAGE, &cns).await.unwrap();
     let client = pool.get().await.unwrap();

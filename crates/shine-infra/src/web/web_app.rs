@@ -17,6 +17,10 @@ use axum::{
 };
 use axum_server::Handle;
 use regex::bytes::Regex;
+use rustls::{
+    pki_types::{pem::PemObject, CertificateDer, PrivateKeyDer},
+    ServerConfig,
+};
 use serde::de::DeserializeOwned;
 use shine_core::tokio::TaskSupervisor;
 use std::{env, fmt::Debug, fs, future::Future, net::SocketAddr, pin::Pin, time::Duration as StdDuration};
@@ -364,6 +368,24 @@ async fn create_web_app<A: WebApplication>(
     ))
 }
 
+fn create_tls_config(cert: &[u8], key: &[u8]) -> Result<ServerConfig, AnyError> {
+    let certs = CertificateDer::pem_slice_iter(cert).collect::<Result<Vec<_>, _>>()?;
+    let mut keys = PrivateKeyDer::pem_slice_iter(key);
+    let key = keys
+        .next()
+        .ok_or_else(|| anyhow!("The private key file contains no keys"))??;
+    if keys.next().transpose()?.is_some() {
+        return Err(anyhow!("The private key file contains multiple keys"));
+    }
+
+    let mut config = ServerConfig::builder_with_provider(Arc::new(rustls::crypto::aws_lc_rs::default_provider()))
+        .with_safe_default_protocol_versions()?
+        .with_no_client_auth()
+        .with_single_cert(certs, key)?;
+    config.alpn_protocols = vec![b"h2".to_vec(), b"http/1.1".to_vec()];
+    Ok(config)
+}
+
 async fn start_web_app<A: WebApplication>(app: A) -> Result<(), AnyError> {
     let config = load_app_config::<A>().await?;
     let (router, shutdown) = create_web_app(config.clone(), &app).await?;
@@ -380,11 +402,8 @@ async fn start_web_app<A: WebApplication>(app: A) -> Result<(), AnyError> {
         tracing::info!("Starting service on https://{addr:?} ...");
         let cert = fs::read(&tls_config.cert)?;
         let key = fs::read(&tls_config.key)?;
-        //todo: workaround for https://github.com/programatik29/axum-server/issues/153
-        // when fixed remove explicit dependency on rustls from Cargo.toml
-        let config = axum_server::tls_rustls::RustlsConfig::from_pem(cert, key)
-            .await
-            .map_err(|e| anyhow!(e))?;
+        let config = tokio::task::spawn_blocking(move || create_tls_config(&cert, &key)).await??;
+        let config = axum_server::tls_rustls::RustlsConfig::from_config(Arc::new(config));
 
         let handle = Handle::new();
         tokio::spawn(graceful_shutdown_tls(handle.clone(), shutdown));
@@ -405,8 +424,6 @@ async fn start_web_app<A: WebApplication>(app: A) -> Result<(), AnyError> {
 }
 
 pub fn run_web_app<A: WebApplication>(app: A) {
-    let _ = rustls::crypto::ring::default_provider().install_default();
-
     let rt = Runtime::new().unwrap();
     let handle = rt.handle();
 
@@ -430,8 +447,53 @@ pub fn run_web_app<A: WebApplication>(app: A) {
 #[cfg(test)]
 mod test {
     use super::*;
-    use std::time::Duration;
+    use std::{path::Path, time::Duration};
     use tokio::time::timeout;
+
+    fn tls_pem() -> (Vec<u8>, Vec<u8>) {
+        let certificates = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("..")
+            .join("..")
+            .join("certificates");
+        (
+            fs::read(certificates.join("scytta.crt")).unwrap(),
+            fs::read(certificates.join("scytta.key")).unwrap(),
+        )
+    }
+
+    #[test]
+    fn tls_config_uses_an_explicit_provider_without_changing_the_global_default() {
+        let global_provider = rustls::crypto::CryptoProvider::get_default().map(Arc::as_ptr);
+        let (cert, key) = tls_pem();
+
+        let config = create_tls_config(&cert, &key).unwrap();
+
+        assert_eq!(config.alpn_protocols, vec![b"h2".to_vec(), b"http/1.1".to_vec()]);
+        assert_eq!(
+            rustls::crypto::CryptoProvider::get_default().map(Arc::as_ptr),
+            global_provider
+        );
+    }
+
+    #[test]
+    fn tls_config_rejects_invalid_certificates_and_missing_keys() {
+        let (cert, key) = tls_pem();
+        let invalid_cert = b"-----BEGIN CERTIFICATE-----\n!\n-----END CERTIFICATE-----\n";
+
+        assert!(create_tls_config(invalid_cert, &key).is_err());
+        assert!(create_tls_config(&cert, b"").is_err());
+    }
+
+    #[test]
+    fn tls_config_rejects_multiple_private_keys() {
+        let (cert, mut key) = tls_pem();
+        key.push(b'\n');
+        key.extend_from_within(..);
+
+        let error = create_tls_config(&cert, &key).unwrap_err();
+
+        assert!(error.to_string().contains("multiple keys"), "{error}");
+    }
 
     #[tokio::test]
     async fn a_request_ends_the_wait_for_a_shutdown() {
