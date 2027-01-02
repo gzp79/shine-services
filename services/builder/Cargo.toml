@@ -14,7 +14,7 @@ async-trait = { workspace = true }
 serde = { workspace = true }
 serde_json = { workspace = true }
 
-uuid = { workspace = true }
+uuid = { workspace = true, default-features = true, features = ["v4"] }
 base64 = { workspace = true }
 rand = { workspace = true }
 ring = { workspace = true }

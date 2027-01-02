@@ -123,6 +123,7 @@ impl<S: ReplayState> ClientStream<S> {
                 version: self.replica.version() + 1 + offset as i64,
                 command_id: pending.command_id,
                 user_id: self.user_id,
+                entropy: 0,
                 chain_hash: 0,
             };
             state.apply(&header, &pending.command);
@@ -350,6 +351,7 @@ fn apply_wire<S: ReplayState>(replica: &mut Replica<S>, hashes: &mut VecDeque<(i
         wire.user_id,
         replica.chain_hash(),
         command,
+        wire.entropy,
     );
     if replica.apply_next(&envelope).is_err() {
         return false;

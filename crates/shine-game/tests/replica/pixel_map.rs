@@ -14,6 +14,7 @@ fn apply(state: &mut PixelMapState, command: &PixelMapCommand) {
         version: 1,
         command_id: Uuid::nil(),
         user_id: Uuid::nil(),
+        entropy: 0,
         chain_hash: 0,
     };
     state.apply(&header, command);
@@ -125,6 +126,7 @@ fn replicas_replaying_the_same_log_agree_and_a_snapshot_resumes_to_the_same_stat
             Uuid::nil(),
             chain_hash,
             command.clone(),
+            0,
         );
         chain_hash = envelope.header.chain_hash;
         envelopes.push(envelope);

@@ -43,6 +43,7 @@ impl Server {
             id(user),
             self.replica.chain_hash(),
             command.clone(),
+            0,
         );
         self.replica.apply_next(&envelope).unwrap();
         self.entries.push(json!({

@@ -175,6 +175,11 @@ A command is its **postcard** encoding: the same bytes on the client, in the Red
 
 Clients build and read commands and snapshots with the generated TypeScript bindings in `client/game-bindings` (`pnpm gen:game-bindings` writes them).
 
+Each delivered command also carries numeric `entropy`, a server-generated `u32` seed assigned by
+the relay alongside its version. Postgres stores its bits in an `INTEGER` column with default `0`.
+Replay receives the seed in `CommandHeader`; existing game rules do not use it. The chain hash
+includes nonzero entropy, while zero preserves legacy hashes.
+
 ## Relay loop
 
 The relay task is one loop over four inputs. Everything it owns (optimistic tail, confirmed tail, inbox position, subscriber cursors) is touched only here, so there are no locks. Inputs are served in this order (`biased`), so a result is settled before the next pass looks at the state.
@@ -359,6 +364,7 @@ After advancing, the persistence trims the Redis inbox through the latest stored
 | Concern | Rule |
 |---|---|
 | Canonical order | Postgres decides durable versions; Redis order only proposes a continuation. |
+| Entropy | The relay uses the OS cryptographic RNG; the persisted seed is canonical, and zero is omitted from chain hashing. |
 | Client latency | Subscribers see optimistically versioned commands before Postgres confirms them. |
 | Correction | A version that canonical history invalidates clears the subscriber cursors; the next pass sends a canonical `streamSync`. |
 | Open streams | Only a connection that opened the stream can push; unsubscribing, closing or disconnecting removes it. |
@@ -385,6 +391,7 @@ After advancing, the persistence trims the Redis inbox through the latest stored
 | `crates/shine-game/src/replica/client_stream.rs` | Client replica cursors, pending commands, resync and checkpoint verification. |
 | `services/builder/src/repositories/command_inbox/` | Redis proposal queue, monotonic inbox cursor, trimming, wake notifications. |
 | `services/builder/src/repositories/command_log/` | Postgres canonical commands, snapshots, append arbitration, pruning. |
+| `services/builder/sql_migrations/V2__command_entropy.sql` | Stored command entropy and its zero default. |
 | `services/builder/src/services/command_stream/stream_registry.rs` | Collects the kinds and makes their entries in `build`, kind validation, the access check, open streams per connection, the write path with back-pressure, wake routing, workers by stream, purge and shutdown. |
 | `services/builder/src/services/command_stream/stream_kinds.rs` | Standard registry wiring: Chat and PixelMap kinds with their per-kind configuration. |
 | `services/builder/src/services/command_stream/stream_access.rs` | The `StreamAccess` trait and its `any` and allow-list implementations. |

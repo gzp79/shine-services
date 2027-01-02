@@ -69,6 +69,7 @@ pub struct WireStreamCommand {
     pub version: i64,
     pub command_id: Uuid,
     pub user_id: Uuid,
+    pub entropy: u32,
     pub command: String,
 }
 
@@ -122,6 +123,7 @@ fn wire_command(command: &StreamCommand) -> WireStreamCommand {
         version: command.version,
         command_id: command.command_id,
         user_id: command.user_id,
+        entropy: command.entropy,
         command: STANDARD.encode(&command.command),
     }
 }

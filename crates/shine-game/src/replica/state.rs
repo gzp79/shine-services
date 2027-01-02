@@ -24,7 +24,7 @@ pub trait ReplayState: Clone + Default + Serialize + DeserializeOwned + StableHa
     /// repeat), and once called the command counts as integrated, whatever the state does with it.
     /// There is no error path: the runtime cannot act on a refusal, so a command the state does not
     /// accept (an unknown target, a command of another user) simply changes nothing, and a command must
-    /// not leave the state half applied. The header names the command's version, id and author. Must be
+    /// not leave the state half applied. The header names the command's version, id, author and random seed. Must be
     /// deterministic and must not panic.
     fn apply(&mut self, header: &CommandHeader, command: &Self::Command);
 

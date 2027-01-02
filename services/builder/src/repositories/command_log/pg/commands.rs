@@ -10,8 +10,6 @@ use shine_game::replica::StreamId;
 use shine_infra::pg_query;
 use tokio_postgres::Row;
 
-// `command_hash`/`chain_hash` are stored as Postgres `BIGINT` (`i64`); the cast to `u64` happens
-// here, at the boundary.
 impl FromRow for StoredCommand {
     fn from_row(row: &Row) -> Self {
         Self::try_from_row(row).expect("missing column in row")
@@ -23,6 +21,7 @@ impl FromRow for StoredCommand {
             command_id: row.try_get("command_id")?,
             inbox_id: row.try_get::<_, StoredInboxId>("inbox_id")?.0,
             user_id: row.try_get("user_id")?,
+            entropy: row.try_get::<_, i32>("entropy")? as u32,
             data: row.try_get("data")?,
             command_hash: row.try_get::<_, i64>("command_hash")? as u64,
             chain_hash: row.try_get::<_, i64>("chain_hash")? as u64,
@@ -34,7 +33,7 @@ pg_query!( pub CommandsAfter =>
     in = kind: &str, id: &str, after: i64, limit: i64;
     out = StoredCommand;
     sql = r#"
-        SELECT version, command_id, user_id, data, command_hash, chain_hash, inbox_id FROM cl_commands
+        SELECT version, command_id, user_id, entropy, data, command_hash, chain_hash, inbox_id FROM cl_commands
         WHERE kind = $1 AND id = $2 AND version > $3
         ORDER BY version
         LIMIT $4
@@ -46,7 +45,7 @@ pg_query!( pub LastCommands =>
     out = StoredCommand;
     sql = r#"
         SELECT * FROM (
-            SELECT version, command_id, user_id, data, command_hash, chain_hash, inbox_id FROM cl_commands
+            SELECT version, command_id, user_id, entropy, data, command_hash, chain_hash, inbox_id FROM cl_commands
             WHERE kind = $1 AND id = $2
             ORDER BY version DESC
             LIMIT $3

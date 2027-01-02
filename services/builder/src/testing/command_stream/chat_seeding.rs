@@ -60,6 +60,7 @@ impl ChatLog {
             self.default_user_id,
             self.replica.chain_hash(),
             command,
+            0,
         );
         self.replica.apply_next(&envelope).unwrap();
 
@@ -68,6 +69,7 @@ impl ChatLog {
             command_id: envelope.header.command_id,
             inbox_id: InboxId::new(1, version as u64),
             user_id: envelope.header.user_id,
+            entropy: envelope.header.entropy,
             data: encode_command::<ChatState>(&envelope.command).unwrap(),
             command_hash: envelope.command_hash,
             chain_hash: envelope.header.chain_hash,

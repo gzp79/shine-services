@@ -74,6 +74,7 @@ pub async fn check_consistency(
                 command.command_id,
                 command.user_id,
                 command.command_hash,
+                command.entropy,
             );
             if expected != command.chain_hash {
                 issues.push(ConsistencyIssue::CommandChainBroken { version: command.version });

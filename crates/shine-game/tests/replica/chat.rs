@@ -95,6 +95,7 @@ fn golden_replay_hashes() {
             golden_uuid(&entry["userId"]),
             replica.chain_hash(),
             golden_command(&entry["command"]),
+            0,
         );
         replica.apply_next(&envelope).unwrap();
         let hashes = (

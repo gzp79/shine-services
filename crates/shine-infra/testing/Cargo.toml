@@ -12,5 +12,4 @@ tokio = { workspace = true, features = ["sync", "time"] }
 redis = { workspace = true }
 
 shine-infra = { workspace = true }
-shine-test = { workspace = true, features = [ "toxiproxy" ] }
 

@@ -65,6 +65,10 @@ flowchart TD
 
 The pixel map is not duplicated: the experiment uses the Rust `ClientStream` through the wasm `PixelMapStream`. Chat is in TypeScript because the website renders it without wasm.
 
+Delivered command headers include numeric `entropy` (`u32` in Rust, `number` in TypeScript).
+Both clients default a missing field to zero and pass it to replay without using it in the
+existing game rules. Pending local commands have zero entropy until the server assigns a seed.
+
 ## Key rules
 
 | Concern            | Rule                                                                                                                                                                                                                    |

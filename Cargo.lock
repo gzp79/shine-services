@@ -4335,7 +4335,6 @@ dependencies = [
  "tracing",
  "tracing-log",
  "tracing-opentelemetry",
- "tracing-opentelemetry-instrumentation-sdk",
  "tracing-subscriber",
  "url",
  "utoipa",
@@ -4359,7 +4358,6 @@ version = "0.1.0"
 dependencies = [
  "redis",
  "shine-infra",
- "shine-test",
  "tokio",
  "tracing",
 ]
@@ -5072,18 +5070,6 @@ dependencies = [
  "tracing-log",
  "tracing-subscriber",
  "web-time",
-]
-
-[[package]]
-name = "tracing-opentelemetry-instrumentation-sdk"
-version = "0.42.1"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "2cf241306a1d759615c23986f97e859dc4258483bf751802a7cfcf94949dfcbe"
-dependencies = [
- "opentelemetry",
- "opentelemetry-semantic-conventions",
- "tracing",
- "tracing-opentelemetry",
 ]
 
 [[package]]

@@ -32,6 +32,7 @@ impl WasmChatReplay {
             parse_uuid(user_id)?,
             self.replica.chain_hash(),
             command,
+            0,
         );
         self.replica
             .apply_next(&envelope)

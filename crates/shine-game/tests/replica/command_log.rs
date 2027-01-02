@@ -32,9 +32,9 @@ impl<S: ReplayState> CommandLog<S> {
         &self.entries
     }
 
-    pub fn push(&mut self, user_id: Uuid, command: S::Command) -> &CommandEnvelope<S::Command> {
+    pub fn push(&mut self, user_id: Uuid, command: S::Command, entropy: u32) -> &CommandEnvelope<S::Command> {
         let version = self.entries.len() as i64 + 1;
-        let envelope = CommandEnvelope::new(version, command_id(version), user_id, self.chain_hash, command);
+        let envelope = CommandEnvelope::new(version, command_id(version), user_id, self.chain_hash, command, entropy);
         self.chain_hash = envelope.header.chain_hash;
         self.entries.push(envelope);
         self.entries.last().unwrap()
@@ -60,10 +60,10 @@ impl ChatCommandLog {
     }
 
     pub fn add(&mut self, user_id: Uuid, text: &str) -> &CommandEnvelope<ChatCommand> {
-        self.push(user_id, ChatCommand::Add { text: text.to_string() })
+        self.push(user_id, ChatCommand::Add { text: text.to_string() }, 0)
     }
 
     pub fn remove(&mut self, user_id: Uuid, id: Uuid) -> &CommandEnvelope<ChatCommand> {
-        self.push(user_id, ChatCommand::Remove { id })
+        self.push(user_id, ChatCommand::Remove { id }, 0)
     }
 }

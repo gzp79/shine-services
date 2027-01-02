@@ -18,6 +18,8 @@ pub struct WireCommand {
     pub version: i64,
     pub command_id: Uuid,
     pub user_id: Uuid,
+    #[serde(default)]
+    pub entropy: u32,
     /// The command, base64 of its postcard encoding.
     pub command: String,
 }
