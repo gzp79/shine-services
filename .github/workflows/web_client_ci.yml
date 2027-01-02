@@ -41,6 +41,28 @@ jobs:
       - name: Add wasm32 target
         run: rustup target add wasm32-unknown-unknown
 
+      - name: Install wasm-bindgen test runner
+        run: |
+          version="$(python3 -c 'import tomllib; print(tomllib.load(open("Cargo.toml", "rb"))["workspace"]["dependencies"]["wasm-bindgen"].removeprefix("="))')"
+          cargo install wasm-bindgen-cli --version "$version" --locked
+
+      - name: Setup Chrome for wasm tests
+        id: chrome
+        uses: browser-actions/setup-chrome@v2
+        with:
+          chrome-version: "159.0.8154.112"
+          install-chromedriver: true
+
+      - name: Test wasm in headless Chrome
+        env:
+          CHROMEDRIVER: ${{ steps.chrome.outputs.chromedriver-path }}
+          CHROME_BINARY: ${{ steps.chrome.outputs.chrome-path }}
+          WASM_BINDGEN_TEST_WEBDRIVER_JSON: ${{ runner.temp }}/wasm-webdriver.json
+          RUST_BACKTRACE: full
+        run: |
+          python3 -c 'import json, os; print(json.dumps({"goog:chromeOptions": {"binary": os.environ["CHROME_BINARY"]}}))' > "$WASM_BINDGEN_TEST_WEBDRIVER_JSON"
+          cargo test --config .cargo/wasm-test-config.toml --target wasm32-unknown-unknown -p shine-core -p shine-game -p shine-test
+
       - name: Install wasm-pack
         run: curl https://rustwasm.github.io/wasm-pack/installer/init.sh -sSf | sh
 

@@ -81,12 +81,11 @@
     {
       "label": "test wasm",
       "type": "shell",
-      "command": "cargo test --config .cargo/wasm-test-config.toml --target wasm32-unknown-unknown ${input:wasm-projects}",
+      "command": ". .\\scripts\\dev.ps1 env wasm; cargo test --config .cargo\\wasm-test-config.toml --target wasm32-unknown-unknown ${input:wasm-projects}",
       "options": {
         "env": {
           "_RUST_LOG": "debug",
           "RUST_BACKTRACE": "full",
-          "CHROMEDRIVER": "${workspaceFolder}\\target\\browser-drivers\\chromedriver-win64\\chromedriver.exe",
           "_GECKODRIVER": "${workspaceFolder}\\target\\browser-drivers\\geckodriver.exe"
         }
       },
